@@ -23,8 +23,11 @@ class BenchmarkError(Exception):
 
 
 def load_config(path=DEFAULT_CONFIG):
-    with open(path, encoding="utf-8") as handle:
-        config = json.load(handle)
+    if isinstance(path, dict):
+        config = path
+    else:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
     validate_config(config)
     return config
 
@@ -38,7 +41,8 @@ def validate_config(config):
         check_points = sum(check["points"] for check in task["checks"])
         if abs(check_points - task["points"]) > 1e-9:
             raise BenchmarkError(f"task {task['id']} points do not match checks")
-        if task["program"] not in config["programs"]:
+        programs = config.get("programs")
+        if programs is not None and task["program"] not in programs:
             raise BenchmarkError(f"task {task['id']} has unknown program")
 
 

@@ -1,0 +1,278 @@
+{
+  "version": "legible-xprog-spike/1",
+  "status": "exploratory spike, not preregistered",
+  "corpus": "corpora/orca/cobol",
+  "copy_path": "corpora/orca/cobol/copy",
+  "tasks": [
+    {
+      "id": "xp_live_callers",
+      "program": "ORCA",
+      "points": 6,
+      "question": "Across the whole corpus, find every program that contains an active (not commented-out) CALL \"ORCSQRCSV\" statement. Classify each such program: live if at least one of those CALL statements sits in a procedure that is statically reachable from the program's entry, dead_only if every one sits in statically unreachable code (for example a section whose only PERFORM is commented out). Name programs by PROGRAM-ID without directory or extension.",
+      "fields": {
+        "live": "array of PROGRAM-ID strings",
+        "dead_only": "array of PROGRAM-ID strings"
+      },
+      "checks": [
+        {
+          "path": "live",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            "ORCHC02QV01",
+            "ORCHC02QV02",
+            "ORCHC02QV03",
+            "ORCHC02QV04",
+            "ORCHC02QV05",
+            "ORCHC02QV06",
+            "ORCHC02QV07"
+          ]
+        },
+        {
+          "path": "dead_only",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            "ORCHC02V01",
+            "ORCHC02V02",
+            "ORCHCM19V01",
+            "ORCHCM19V02"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xp_copybook_impact",
+      "program": "ORCA",
+      "points": 6,
+      "question": "If copybook CPSK3101.INC changes, which programs are affected? List programs with an active COPY CPSK3101.INC in their own source (direct), and programs that pull it in only or additionally through another copybook (indirect), naming that intermediate copybook. A program can appear in both lists. Name programs by PROGRAM-ID.",
+      "fields": {
+        "direct": "array of PROGRAM-ID strings",
+        "indirect": "array of objects with exactly the keys program (PROGRAM-ID string) and via (copybook file name string, e.g. NAME.INC)"
+      },
+      "checks": [
+        {
+          "path": "direct",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            "ORCGL01",
+            "ORCGL07",
+            "ORCGL100",
+            "ORCGW10"
+          ]
+        },
+        {
+          "path": "indirect",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            {
+              "program": "ORCGG01",
+              "via": "CPSK3102.INC"
+            },
+            {
+              "program": "ORCGG07",
+              "via": "CPSK3102.INC"
+            },
+            {
+              "program": "ORCGG100",
+              "via": "CPSK3102.INC"
+            },
+            {
+              "program": "ORCGW10",
+              "via": "CPSK3102.INC"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xp_dynamic_targets",
+      "program": "ORCA",
+      "points": 8,
+      "question": "Find every active dynamic CALL whose target is the data item WRK-SEIKYU-PG (CALL WRK-SEIKYU-PG ..., not a quoted literal, and not a statement that merely passes it as a USING argument). List each such statement. Separately, for the programs containing them, list every active MOVE of a quoted string literal into WRK-SEIKYU-PG; these are the statically visible candidate targets. Do not invent targets for programs that only move other variables into it.",
+      "fields": {
+        "calls": "array of objects with exactly the keys program (PROGRAM-ID string) and line (integer source line of the CALL)",
+        "literal_moves": "array of objects with exactly the keys program (PROGRAM-ID string), line (integer source line of the MOVE) and value (the literal without quotes)"
+      },
+      "checks": [
+        {
+          "path": "calls",
+          "op": "weighted_set",
+          "points": 4,
+          "expected": [
+            {
+              "program": "ORCGK03",
+              "line": 7589
+            },
+            {
+              "program": "ORCGS02",
+              "line": 5223
+            },
+            {
+              "program": "ORCGS02",
+              "line": 5408
+            },
+            {
+              "program": "ORCGS02",
+              "line": 5742
+            },
+            {
+              "program": "ORCGSAPI01S04",
+              "line": 1342
+            },
+            {
+              "program": "ORCGSAPI01S04",
+              "line": 1563
+            },
+            {
+              "program": "ORCGI04",
+              "line": 6605
+            },
+            {
+              "program": "ORCGO04",
+              "line": 3257
+            },
+            {
+              "program": "ORCGI51",
+              "line": 2777
+            },
+            {
+              "program": "ORCBG013",
+              "line": 1137
+            },
+            {
+              "program": "ORCT0020",
+              "line": 681
+            }
+          ]
+        },
+        {
+          "path": "literal_moves",
+          "op": "weighted_set",
+          "points": 4,
+          "expected": [
+            {
+              "program": "ORCGS02",
+              "line": 5855,
+              "value": "ORCHC03"
+            },
+            {
+              "program": "ORCGS02",
+              "line": 5898,
+              "value": "ORCHCN03"
+            },
+            {
+              "program": "ORCGO04",
+              "line": 3286,
+              "value": "ORCHCN03"
+            },
+            {
+              "program": "ORCBG013",
+              "line": 1259,
+              "value": "ORCHC03"
+            },
+            {
+              "program": "ORCT0020",
+              "line": 847,
+              "value": "ORCHCN03"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xp_uncalled",
+      "program": "ORCA",
+      "points": 4,
+      "question": "Consider the programs whose PROGRAM-ID starts with ORCGQAPI. Which of them are never the target of an active static CALL \"literal\" statement anywhere in the corpus?",
+      "fields": {
+        "family": "array of all PROGRAM-ID strings starting with ORCGQAPI",
+        "uncalled": "array of PROGRAM-ID strings"
+      },
+      "checks": [
+        {
+          "path": "family",
+          "op": "weighted_set",
+          "points": 1,
+          "expected": [
+            "ORCGQAPI01",
+            "ORCGQAPI01S01",
+            "ORCGQAPI01S02",
+            "ORCGQAPI01S99",
+            "ORCGQAPI02",
+            "ORCGQAPI03",
+            "ORCGQAPI03S01",
+            "ORCGQAPI03S02"
+          ]
+        },
+        {
+          "path": "uncalled",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            "ORCGQAPI01",
+            "ORCGQAPI02",
+            "ORCGQAPI03"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xp_call_closure",
+      "program": "ORCA",
+      "points": 6,
+      "question": "Starting from program ORCSTEIKI01, follow active static CALL \"literal\" statements transitively. List every other program that is reachable this way and whose source exists in the corpus, with its minimum depth (a program called directly by ORCSTEIKI01 has depth 1). Separately list called names that have no source file in the corpus.",
+      "fields": {
+        "reachable": "array of objects with exactly the keys program (PROGRAM-ID string) and depth (integer)",
+        "not_in_corpus": "array of called program name strings with no source in the corpus"
+      },
+      "checks": [
+        {
+          "path": "reachable",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "program": "ORCSJOB",
+              "depth": 1
+            },
+            {
+              "program": "ORCDBMAIN",
+              "depth": 2
+            },
+            {
+              "program": "ORCSAUDIT",
+              "depth": 2
+            },
+            {
+              "program": "ORCSMCNDATE",
+              "depth": 2
+            },
+            {
+              "program": "ORCDBACCT",
+              "depth": 3
+            },
+            {
+              "program": "ORCDBSEIKYU",
+              "depth": 3
+            },
+            {
+              "program": "ORCDBSYUNOU",
+              "depth": 3
+            }
+          ]
+        },
+        {
+          "path": "not_in_corpus",
+          "op": "weighted_set",
+          "points": 1,
+          "expected": [
+            "MONFUNC"
+          ]
+        }
+      ]
+    }
+  ]
+}
