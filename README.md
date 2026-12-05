@@ -44,6 +44,17 @@ target/release/legible PROGRAM.CBL \
   --select summary
 ```
 
+Repeat `--select` to batch several structural slices into one invocation. Add `--evidence` to append the decoded source line text to COPY, CALL, flow, and PERFORM/GO TO edge records:
+
+```sh
+target/release/legible PROGRAM.CBL \
+  --copy-path path/to/copybooks \
+  --evidence \
+  --select summary \
+  --select callers:MAIN-SECTION \
+  --select flow:WS-FLAG
+```
+
 Supported selectors:
 
 - `summary` — compact overview: abnormal copies, diagnostic counts, procedure table, calls, stats
@@ -71,7 +82,8 @@ Options:
 
 - `--source-format auto|fixed|free` — defaults to `auto`
 - `--format text|jsonl` — defaults to `text`
-- `--select QUERY` — emit a compact structural slice instead of the full artifact
+- `--select QUERY` — emit a compact structural slice instead of the full artifact; may be repeated
+- `--evidence` — with `--select`, append source-line evidence to copy/call/flow and PERFORM/GO TO edge records
 - `LEGIBLE_PROFILE=1` — prints timing breakdowns to stderr
 
 ## Text output model

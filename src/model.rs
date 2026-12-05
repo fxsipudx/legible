@@ -34,8 +34,16 @@ pub struct CopyEvent {
 }
 
 #[derive(Debug, Clone)]
+pub struct EvidenceLine {
+    pub file: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExpandedSource {
     pub lines: Vec<SourceLine>,
+    pub evidence_lines: Vec<EvidenceLine>,
     pub copies: Vec<CopyEvent>,
     pub diagnostics: Vec<Diagnostic>,
     pub source_format: SourceFormat,
@@ -190,6 +198,7 @@ impl Diagnostic {
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub evidence_lines: Vec<EvidenceLine>,
     pub program_id: String,
     pub path: PathBuf,
     pub source_format: SourceFormat,

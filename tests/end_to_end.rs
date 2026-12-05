@@ -1,6 +1,7 @@
 use legible::{emit, parse, select, source};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -314,4 +315,243 @@ fn decodes_euc_jp_literals_without_losing_fixed_columns() {
         .find(|flow| flow.op == "MOVE")
         .unwrap();
     assert_eq!(flow.reads[0], "literal:日本語");
+}
+
+fn select_vec(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+#[test]
+fn multi_select_shares_meta_file_table_and_stats_in_query_order() {
+    let dir = temp_dir("multi-select");
+    let copy_dir = dir.join("copy");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::write(
+        &copy_dir.join("PROCPART"),
+        concat!(
+            "       PART-A SECTION.\n",
+            "           MOVE WS-A TO WS-B\n",
+            "           CALL \"EXTPGM\"\n",
+            "           GO TO PART-A-EXT.\n",
+            "       PART-A-EXT.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+    let program_path = dir.join("TEST9.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. TEST9.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-A             PIC X(01).\n",
+            "       01  WS-B             PIC X(01).\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           PERFORM PART-A\n",
+            "           EXIT PROGRAM.\n",
+            "           COPY PROCPART.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[copy_dir], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let selections = select_vec(&["summary", "proc:PART-A", "copies"]);
+    let selected = select::emit_text_selections(&program, &selections, false).unwrap();
+
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("meta "))
+            .count(),
+        1
+    );
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("file "))
+            .count(),
+        2
+    );
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("query "))
+            .count(),
+        3
+    );
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("stats "))
+            .count(),
+        1
+    );
+    assert!(selected
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with("stats ")));
+
+    let summary_pos = selected.find("query select=summary").unwrap();
+    let proc_pos = selected.find("query select=proc:PART-A matches=1").unwrap();
+    let copies_pos = selected.find("query select=copies").unwrap();
+    assert!(summary_pos < proc_pos && proc_pos < copies_pos);
+    assert!(selected[..summary_pos].contains("meta format=legible/1"));
+    assert!(selected[..summary_pos].contains("file id=2"));
+    assert!(!selected[summary_pos..].contains("file id="));
+
+    assert_eq!(
+        selected
+            .lines()
+            .filter(|line| line.starts_with("proc file=2 name=PART-A "))
+            .count(),
+        2
+    );
+    assert!(selected.contains("edge file=1 kind=perform from=MAIN to=PART-A"));
+    assert!(selected.contains("copy file=1"));
+    assert!(selected.contains("path_file=2"));
+
+    let jsonl = select::emit_jsonl_selections(&program, &selections, false).unwrap();
+    assert!(jsonl
+        .lines()
+        .all(|line| line.starts_with('{') && line.ends_with('}')));
+    assert_eq!(
+        jsonl
+            .lines()
+            .filter(|line| line.contains("\"type\":\"meta\""))
+            .count(),
+        1
+    );
+    assert_eq!(
+        jsonl
+            .lines()
+            .filter(|line| line.contains("\"type\":\"query\""))
+            .count(),
+        3
+    );
+    assert_eq!(
+        jsonl
+            .lines()
+            .filter(|line| line.contains("\"type\":\"file\""))
+            .count(),
+        2
+    );
+    assert_eq!(
+        jsonl
+            .lines()
+            .filter(|line| line.contains("\"type\":\"stats\""))
+            .count(),
+        1
+    );
+    let json_summary = jsonl.find("\"select\":\"summary\"").unwrap();
+    let json_proc = jsonl.find("\"select\":\"proc:PART-A\"").unwrap();
+    let json_copies = jsonl.find("\"select\":\"copies\"").unwrap();
+    assert!(json_summary < json_proc && json_proc < json_copies);
+    assert!(jsonl.contains("\"type\":\"proc\",\"file\":2,\"name\":\"PART-A\""));
+    assert!(jsonl.contains("\"type\":\"copy\",\"file\":1"));
+    assert!(jsonl.contains("\"path_file\":2"));
+}
+
+#[test]
+fn evidence_adds_source_text_to_edges_calls_flows_and_copies() {
+    let dir = temp_dir("select-evidence");
+    let copy_dir = dir.join("copy");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::write(
+        &copy_dir.join("PROCPART"),
+        concat!(
+            "       PART-A SECTION.\n",
+            "           MOVE WS-A TO WS-B\n",
+            "           CALL \"EXTPGM\"\n",
+            "           GO TO PART-A-EXT.\n",
+            "       PART-A-EXT.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+    let program_path = dir.join("TEST10.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. TEST10.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-A             PIC X(01).\n",
+            "       01  WS-B             PIC X(01).\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           PERFORM PART-A\n",
+            "           EXIT PROGRAM.\n",
+            "           COPY PROCPART.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[copy_dir], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let selections = select_vec(&["proc:PART-A", "copies"]);
+    let selected = select::emit_text_selections(&program, &selections, true).unwrap();
+
+    assert!(selected.contains(
+        "edge file=1 kind=perform from=MAIN to=PART-A qualifier=- line=9 resolution=resolved text=\"PERFORM PART-A\""
+    ));
+    assert!(selected.contains(
+        "edge file=2 kind=goto from=PART-A to=PART-A-EXT qualifier=- line=4 resolution=resolved text=\"GO TO PART-A-EXT.\""
+    ));
+    assert!(selected.contains("target=EXTPGM line=3 text=\"CALL \\\"EXTPGM\\\"\""));
+    assert!(selected.contains("op=MOVE line=2 read=WS-A write=WS-B text=\"MOVE WS-A TO WS-B\""));
+    assert!(selected
+        .contains("name=PROCPART status=resolved path_file=2 depth=0 text=\"COPY PROCPART.\""));
+
+    let without_evidence = select::emit_text_selections(&program, &selections, false).unwrap();
+    assert!(!without_evidence.contains(" text="));
+
+    let jsonl = select::emit_jsonl_selections(&program, &selections, true).unwrap();
+    assert!(jsonl.contains("\"text\":\"PERFORM PART-A\""));
+    assert!(jsonl.contains("\"text\":\"CALL \\\"EXTPGM\\\"\""));
+    assert!(jsonl.contains("\"text\":\"MOVE WS-A TO WS-B\""));
+    assert!(jsonl.contains("\"text\":\"COPY PROCPART.\""));
+}
+
+#[test]
+fn cli_rejects_evidence_without_select_and_invalid_queries() {
+    let dir = temp_dir("select-cli-validation");
+    let program_path = dir.join("TEST11.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. TEST11.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    )
+    .unwrap();
+    let binary = env!("CARGO_BIN_EXE_legible");
+
+    let evidence_only = Command::new(binary)
+        .arg(&program_path)
+        .arg("--evidence")
+        .output()
+        .unwrap();
+    assert_eq!(evidence_only.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&evidence_only.stderr)
+        .contains("--evidence is only valid together with --select"));
+
+    let invalid = Command::new(binary)
+        .arg(&program_path)
+        .arg("--select")
+        .arg("summary")
+        .arg("--select")
+        .arg("not-a-query")
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("not-a-query"));
+    assert!(invalid.stdout.is_empty());
 }

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!("usage:");
-    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--select QUERY] [--out FILE]");
+    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--select QUERY]... [--evidence] [--out FILE]");
     eprintln!("  legible --batch DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--jobs N]");
     process::exit(2);
 }
@@ -17,7 +17,8 @@ fn main() {
     let mut copy_paths = Vec::new();
     let mut source_format = "auto".to_string();
     let mut format = "text".to_string();
-    let mut selection: Option<String> = None;
+    let mut selections = Vec::new();
+    let mut evidence = false;
     let mut out: Option<PathBuf> = None;
     let mut batch_root: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
@@ -55,7 +56,10 @@ fn main() {
                 if i >= args.len() {
                     usage();
                 }
-                selection = Some(args[i].clone());
+                selections.push(args[i].clone());
+            }
+            "--evidence" => {
+                evidence = true;
             }
             "--out" | "-o" => {
                 i += 1;
@@ -117,12 +121,17 @@ fn main() {
         process::exit(2);
     }
 
+    if evidence && selections.is_empty() {
+        eprintln!("--evidence is only valid together with --select");
+        process::exit(2);
+    }
+
     if let Some(root) = batch_root {
         if input.is_some() || out.is_some() {
             eprintln!("--batch cannot be combined with an input file or --out");
             process::exit(2);
         }
-        if selection.is_some() {
+        if !selections.is_empty() {
             eprintln!("--select is currently only valid for single-file analysis");
             process::exit(2);
         }
@@ -173,11 +182,11 @@ fn main() {
         );
     }
 
-    let rendered = if let Some(query) = selection.as_deref() {
+    let rendered = if !selections.is_empty() {
         let result = if format == "jsonl" {
-            select::emit_jsonl_selection(&program, query)
+            select::emit_jsonl_selections(&program, &selections, evidence)
         } else {
-            select::emit_text_selection(&program, query)
+            select::emit_text_selections(&program, &selections, evidence)
         };
         match result {
             Ok(rendered) => rendered,

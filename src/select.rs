@@ -3,209 +3,389 @@ use crate::model::{ProcKind, ProcRef, Program, RefKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Selection {
+    Full,
+    Summary,
+    Procedures,
+    Copies,
+    Diagnostics,
+    Calls,
+    Proc(String),
+    Callers(String),
+    Callees(String),
+    Flow(String),
+}
+
+impl Selection {
+    fn label(&self) -> String {
+        match self {
+            Selection::Full => "full".to_string(),
+            Selection::Summary => "summary".to_string(),
+            Selection::Procedures => "procedures".to_string(),
+            Selection::Copies => "copies".to_string(),
+            Selection::Diagnostics => "diagnostics".to_string(),
+            Selection::Calls => "calls".to_string(),
+            Selection::Proc(name) => format!("proc:{name}"),
+            Selection::Callers(name) => format!("callers:{name}"),
+            Selection::Callees(name) => format!("callees:{name}"),
+            Selection::Flow(symbol) => format!("flow:{symbol}"),
+        }
+    }
+
+    fn copy_mode(&self) -> CopyMode {
+        match self {
+            Selection::Summary => CopyMode::Unusual,
+            Selection::Copies => CopyMode::All,
+            _ => CopyMode::None,
+        }
+    }
+}
+
 pub fn emit_text_selection(program: &Program, selection: &str) -> Result<String, String> {
-    let selection = selection.trim();
-    if selection.eq_ignore_ascii_case("full") {
-        return Ok(crate::emit::emit_text(program));
+    emit_text_selections(program, &[selection.to_string()], false)
+}
+
+pub fn emit_text_selections(
+    program: &Program,
+    selections: &[String],
+    evidence: bool,
+) -> Result<String, String> {
+    let selections = parse_selections(selections)?;
+    if selections.len() == 1 {
+        Ok(render_single_text(program, &selections[0], evidence))
+    } else {
+        Ok(render_multi_text(program, &selections, evidence))
     }
-    if selection.eq_ignore_ascii_case("summary") {
-        return Ok(summary_text(program));
-    }
-    if matches!(selection, "procedures" | "procs") {
-        return Ok(procedures_text(program));
-    }
-    if matches!(selection, "copies" | "copybooks") {
-        return Ok(copies_text(program));
-    }
-    if matches!(selection, "diagnostics" | "diags") {
-        return Ok(diagnostics_text(program));
-    }
-    if selection == "calls" {
-        return Ok(calls_text(program));
-    }
-    if let Some(name) = selection.strip_prefix("proc:") {
-        return Ok(proc_text(program, name));
-    }
-    if let Some(name) = selection.strip_prefix("callers:") {
-        return Ok(callers_text(program, name));
-    }
-    if let Some(name) = selection.strip_prefix("callees:") {
-        return Ok(callees_text(program, name));
-    }
-    if let Some(symbol) = selection.strip_prefix("flow:") {
-        return Ok(flow_text(program, symbol));
-    }
-    Err(format!(
-        "unknown --select value '{selection}'; expected full, summary, procedures, copies, diagnostics, calls, proc:NAME, callers:NAME, callees:NAME, or flow:SYMBOL"
-    ))
 }
 
 pub fn emit_jsonl_selection(program: &Program, selection: &str) -> Result<String, String> {
+    emit_jsonl_selections(program, &[selection.to_string()], false)
+}
+
+pub fn emit_jsonl_selections(
+    program: &Program,
+    selections: &[String],
+    evidence: bool,
+) -> Result<String, String> {
+    let selections = parse_selections(selections)?;
+    if selections.len() == 1 {
+        Ok(render_single_jsonl(program, &selections[0], evidence))
+    } else {
+        Ok(render_multi_jsonl(program, &selections, evidence))
+    }
+}
+
+fn parse_selections(selections: &[String]) -> Result<Vec<Selection>, String> {
+    if selections.is_empty() {
+        return Err("--select requires at least one query".to_string());
+    }
+    selections
+        .iter()
+        .map(|selection| parse_selection(selection))
+        .collect()
+}
+
+fn parse_selection(selection: &str) -> Result<Selection, String> {
     let selection = selection.trim();
     if selection.eq_ignore_ascii_case("full") {
-        return Ok(crate::emit::emit_jsonl(program));
+        return Ok(Selection::Full);
     }
     if selection.eq_ignore_ascii_case("summary") {
-        return Ok(summary_jsonl(program));
+        return Ok(Selection::Summary);
     }
     if matches!(selection, "procedures" | "procs") {
-        return Ok(procedures_jsonl(program));
+        return Ok(Selection::Procedures);
     }
     if matches!(selection, "copies" | "copybooks") {
-        return Ok(copies_jsonl(program));
+        return Ok(Selection::Copies);
     }
     if matches!(selection, "diagnostics" | "diags") {
-        return Ok(diagnostics_jsonl(program));
+        return Ok(Selection::Diagnostics);
     }
     if selection == "calls" {
-        return Ok(calls_jsonl(program));
+        return Ok(Selection::Calls);
     }
     if let Some(name) = selection.strip_prefix("proc:") {
-        return Ok(proc_jsonl(program, name));
+        return Ok(Selection::Proc(name.to_string()));
     }
     if let Some(name) = selection.strip_prefix("callers:") {
-        return Ok(callers_jsonl(program, name));
+        return Ok(Selection::Callers(name.to_string()));
     }
     if let Some(name) = selection.strip_prefix("callees:") {
-        return Ok(callees_jsonl(program, name));
+        return Ok(Selection::Callees(name.to_string()));
     }
     if let Some(symbol) = selection.strip_prefix("flow:") {
-        return Ok(flow_jsonl(program, symbol));
+        return Ok(Selection::Flow(symbol.to_string()));
     }
     Err(format!(
         "unknown --select value '{selection}'; expected full, summary, procedures, copies, diagnostics, calls, proc:NAME, callers:NAME, callees:NAME, or flow:SYMBOL"
     ))
 }
 
-fn summary_text(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::Unusual);
+struct EvidenceIndex<'a> {
+    enabled: bool,
+    lines: HashMap<(&'a str, usize), &'a str>,
+}
+
+impl<'a> EvidenceIndex<'a> {
+    fn new(program: &'a Program, enabled: bool) -> Self {
+        let mut lines = HashMap::new();
+        if enabled {
+            for line in &program.evidence_lines {
+                lines
+                    .entry((line.file.as_str(), line.line))
+                    .or_insert(line.text.as_str());
+            }
+        }
+        Self { enabled, lines }
+    }
+
+    fn get(&self, file: &str, line: usize) -> Option<&'a str> {
+        if !self.enabled {
+            return None;
+        }
+        self.lines.get(&(file, line)).copied()
+    }
+}
+
+fn selection_files(program: &Program, selection: &Selection) -> Vec<String> {
+    if *selection == Selection::Full {
+        crate::emit::file_table(program)
+    } else {
+        compact_files(program, selection.copy_mode())
+    }
+}
+
+fn shared_files(program: &Program, selections: &[Selection]) -> Vec<String> {
+    let mut files = Vec::new();
+    for selection in selections {
+        for file in selection_files(program, selection) {
+            add_compact_file(&mut files, &file);
+        }
+    }
+    files
+}
+
+fn query_matches(program: &Program, selection: &Selection) -> Option<usize> {
+    match selection {
+        Selection::Proc(name) | Selection::Callers(name) | Selection::Callees(name) => {
+            Some(matching_procedures(program, name).len())
+        }
+        _ => None,
+    }
+}
+
+fn render_single_text(program: &Program, selection: &Selection, evidence: bool) -> String {
+    if *selection == Selection::Full && !evidence {
+        return crate::emit::emit_text(program);
+    }
+    let files = selection_files(program, selection);
+    let evidence = EvidenceIndex::new(program, evidence);
     let mut out = String::new();
-    write_text_query(&mut out, "summary", None);
+    if *selection != Selection::Full {
+        write_text_query(
+            &mut out,
+            &selection.label(),
+            query_matches(program, selection),
+        );
+    }
     write_text_meta(&mut out, program);
     write_text_files(&mut out, &files);
-    write_text_copy_summary(&mut out, program);
+    write_text_body(&mut out, program, &files, selection, &evidence);
+    write_text_stats(&mut out, program);
+    out
+}
+
+fn render_multi_text(program: &Program, selections: &[Selection], evidence: bool) -> String {
+    let files = shared_files(program, selections);
+    let evidence = EvidenceIndex::new(program, evidence);
+    let mut out = String::new();
+    write_text_meta(&mut out, program);
+    write_text_files(&mut out, &files);
+    for selection in selections {
+        write_text_query(
+            &mut out,
+            &selection.label(),
+            query_matches(program, selection),
+        );
+        write_text_body(&mut out, program, &files, selection, &evidence);
+    }
+    write_text_stats(&mut out, program);
+    out
+}
+
+fn render_single_jsonl(program: &Program, selection: &Selection, evidence: bool) -> String {
+    if *selection == Selection::Full && !evidence {
+        return crate::emit::emit_jsonl(program);
+    }
+    let files = selection_files(program, selection);
+    let evidence = EvidenceIndex::new(program, evidence);
+    let mut out = String::new();
+    if *selection != Selection::Full {
+        write_json_query(
+            &mut out,
+            &selection.label(),
+            query_matches(program, selection),
+        );
+    }
+    write_json_meta(&mut out, program);
+    write_json_files(&mut out, &files);
+    write_json_body(&mut out, program, &files, selection, &evidence);
+    write_json_stats(&mut out, program);
+    out
+}
+
+fn render_multi_jsonl(program: &Program, selections: &[Selection], evidence: bool) -> String {
+    let files = shared_files(program, selections);
+    let evidence = EvidenceIndex::new(program, evidence);
+    let mut out = String::new();
+    write_json_meta(&mut out, program);
+    write_json_files(&mut out, &files);
+    for selection in selections {
+        write_json_query(
+            &mut out,
+            &selection.label(),
+            query_matches(program, selection),
+        );
+        write_json_body(&mut out, program, &files, selection, &evidence);
+    }
+    write_json_stats(&mut out, program);
+    out
+}
+
+fn write_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    selection: &Selection,
+    evidence: &EvidenceIndex<'_>,
+) {
+    match selection {
+        Selection::Full => write_full_text_body(out, program, files, evidence),
+        Selection::Summary => write_summary_text_body(out, program, files, evidence),
+        Selection::Procedures => {
+            for node in &program.procedures {
+                write_text_proc(out, files, node);
+            }
+        }
+        Selection::Copies => write_copies_text_body(out, program, files, evidence),
+        Selection::Diagnostics => write_diagnostics_text_body(out, program, files),
+        Selection::Calls => write_calls_text_body(out, program, files, evidence),
+        Selection::Proc(name) => write_proc_text_body(out, program, files, name, evidence),
+        Selection::Callers(name) => write_callers_text_body(out, program, files, name, evidence),
+        Selection::Callees(name) => write_callees_text_body(out, program, files, name, evidence),
+        Selection::Flow(symbol) => write_flow_text_body(out, program, files, symbol, evidence),
+    }
+}
+
+fn write_summary_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
+    write_text_copy_summary(out, program);
     for copy in &program.copies {
         if copy.status != "resolved" {
-            write_text_copy(&mut out, &files, copy);
+            write_text_copy(out, files, copy, evidence);
         }
     }
-    write_text_diag_summary(&mut out, program);
+    write_text_diag_summary(out, program);
     for node in &program.procedures {
-        write_text_proc(&mut out, &files, node);
+        write_text_proc(out, files, node);
     }
     for node in &program.procedures {
         for call in &node.calls {
             write_text_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
     }
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn procedures_text(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_text_query(&mut out, "procedures", None);
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
-    for node in &program.procedures {
-        write_text_proc(&mut out, &files, node);
-    }
-    write_text_stats(&mut out, program);
-    out
-}
-
-fn copies_text(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::All);
-    let mut out = String::new();
-    write_text_query(&mut out, "copies", None);
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
+fn write_copies_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
     for copy in &program.copies {
-        write_text_copy(&mut out, &files, copy);
+        write_text_copy(out, files, copy, evidence);
     }
-    write_text_copy_summary(&mut out, program);
-    write_text_stats(&mut out, program);
-    out
+    write_text_copy_summary(out, program);
 }
 
-fn diagnostics_text(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_text_query(&mut out, "diagnostics", None);
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
+fn write_diagnostics_text_body(out: &mut String, program: &Program, files: &[String]) {
     for diagnostic in &program.diagnostics {
-        write_text_diag(&mut out, &files, diagnostic);
+        write_text_diag(out, files, diagnostic);
     }
-    write_text_diag_summary(&mut out, program);
-    write_text_stats(&mut out, program);
-    out
+    write_text_diag_summary(out, program);
 }
 
-fn calls_text(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_text_query(&mut out, "calls", None);
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
+fn write_calls_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
     for node in &program.procedures {
         for call in &node.calls {
             write_text_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
     }
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn proc_text(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_proc_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let expanded = expanded_sections(program, &matches);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_text_query(&mut out, &format!("proc:{name}"), Some(matches.len()));
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
     for index in &matches {
-        write_text_proc(&mut out, &files, &program.procedures[*index]);
+        write_text_proc(out, files, &program.procedures[*index]);
     }
     let mut seen = HashSet::new();
     for edge in &edges {
         let outgoing = expanded.contains(&edge.from_index);
         let incoming = matches.iter().any(|index| edge.affects.contains(index));
         if (outgoing || incoming) && seen.insert(edge.key()) {
-            write_text_edge(&mut out, &files, edge);
+            write_text_edge(out, files, edge, evidence);
         }
     }
     for index in &expanded {
         let node = &program.procedures[*index];
         for call in &node.calls {
             write_text_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
         for flow in &node.flows {
-            write_text_flow(&mut out, &files, &node.name, flow);
+            write_text_flow(out, files, &node.name, flow, evidence);
         }
     }
     for diagnostic in &program.diagnostics {
@@ -214,203 +394,253 @@ fn proc_text(program: &Program, name: &str) -> String {
             .as_deref()
             .is_some_and(|target| target.eq_ignore_ascii_case(name))
         {
-            write_text_diag(&mut out, &files, diagnostic);
+            write_text_diag(out, files, diagnostic);
         }
     }
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn callers_text(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_callers_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_text_query(&mut out, &format!("callers:{name}"), Some(matches.len()));
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
     for index in &matches {
-        write_text_proc(&mut out, &files, &program.procedures[*index]);
+        write_text_proc(out, files, &program.procedures[*index]);
     }
     for edge in &edges {
         if matches.iter().any(|index| edge.affects.contains(index)) {
-            write_text_edge(&mut out, &files, edge);
+            write_text_edge(out, files, edge, evidence);
         }
     }
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn callees_text(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_callees_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let expanded = expanded_sections(program, &matches);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_text_query(&mut out, &format!("callees:{name}"), Some(matches.len()));
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
     for index in &matches {
-        write_text_proc(&mut out, &files, &program.procedures[*index]);
+        write_text_proc(out, files, &program.procedures[*index]);
     }
     for edge in &edges {
         if expanded.contains(&edge.from_index) {
-            write_text_edge(&mut out, &files, edge);
+            write_text_edge(out, files, edge, evidence);
         }
     }
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn flow_text(program: &Program, symbol: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_flow_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    symbol: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let mut count = 0usize;
-    let mut out = String::new();
-    write_text_query(&mut out, &format!("flow:{symbol}"), None);
-    write_text_meta(&mut out, program);
-    write_text_files(&mut out, &files);
     for node in &program.procedures {
         for flow in &node.flows {
             if flow_matches(flow, symbol) {
                 count += 1;
-                write_text_flow(&mut out, &files, &node.name, flow);
+                write_text_flow(out, files, &node.name, flow, evidence);
             }
         }
     }
     let _ = writeln!(out, "query-stats matches={count}");
-    write_text_stats(&mut out, program);
-    out
 }
 
-fn summary_jsonl(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::Unusual);
-    let mut out = String::new();
-    write_json_query(&mut out, "summary", None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
-    write_json_copy_summary(&mut out, program);
+fn write_full_text_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
+    for copy in &program.copies {
+        write_text_copy(out, files, copy, evidence);
+    }
+    for item in &program.data_items {
+        write_text_data(out, files, item);
+    }
+    for node in &program.procedures {
+        write_text_proc(out, files, node);
+    }
+    let edges = edge_facts(program);
+    for (index, node) in program.procedures.iter().enumerate() {
+        for edge in edges.iter().filter(|edge| edge.from_index == index) {
+            if edge.kind == "fallthrough" {
+                let _ = writeln!(
+                    out,
+                    "edge file={} kind=fallthrough from={} to={} line={} resolution={}",
+                    fid(files, edge.file),
+                    atom(edge.from),
+                    atom(&edge.to),
+                    edge.line,
+                    edge.resolution
+                );
+            } else {
+                write_text_edge(out, files, edge, evidence);
+            }
+        }
+        for call in &node.calls {
+            write_text_call(
+                out,
+                files,
+                &node.name,
+                &call.file,
+                &call.target,
+                call.line,
+                evidence,
+            );
+        }
+        for flow in &node.flows {
+            write_text_flow(out, files, &node.name, flow, evidence);
+        }
+    }
+    for diagnostic in &program.diagnostics {
+        write_text_diag(out, files, diagnostic);
+    }
+}
+
+fn write_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    selection: &Selection,
+    evidence: &EvidenceIndex<'_>,
+) {
+    match selection {
+        Selection::Full => write_full_json_body(out, program, files, evidence),
+        Selection::Summary => write_summary_json_body(out, program, files, evidence),
+        Selection::Procedures => {
+            for node in &program.procedures {
+                write_json_proc(out, files, node);
+            }
+        }
+        Selection::Copies => write_copies_json_body(out, program, files, evidence),
+        Selection::Diagnostics => write_diagnostics_json_body(out, program, files),
+        Selection::Calls => write_calls_json_body(out, program, files, evidence),
+        Selection::Proc(name) => write_proc_json_body(out, program, files, name, evidence),
+        Selection::Callers(name) => write_callers_json_body(out, program, files, name, evidence),
+        Selection::Callees(name) => write_callees_json_body(out, program, files, name, evidence),
+        Selection::Flow(symbol) => write_flow_json_body(out, program, files, symbol, evidence),
+    }
+}
+
+fn write_summary_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
+    write_json_copy_summary(out, program);
     for copy in &program.copies {
         if copy.status != "resolved" {
-            write_json_copy(&mut out, &files, copy);
+            write_json_copy(out, files, copy, evidence);
         }
     }
-    write_json_diag_summary(&mut out, program);
+    write_json_diag_summary(out, program);
     for node in &program.procedures {
-        write_json_proc(&mut out, &files, node);
+        write_json_proc(out, files, node);
     }
     for node in &program.procedures {
         for call in &node.calls {
             write_json_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
     }
-    write_json_stats(&mut out, program);
-    out
 }
 
-fn procedures_jsonl(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_json_query(&mut out, "procedures", None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
-    for node in &program.procedures {
-        write_json_proc(&mut out, &files, node);
-    }
-    write_json_stats(&mut out, program);
-    out
-}
-
-fn copies_jsonl(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::All);
-    let mut out = String::new();
-    write_json_query(&mut out, "copies", None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
+fn write_copies_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
     for copy in &program.copies {
-        write_json_copy(&mut out, &files, copy);
+        write_json_copy(out, files, copy, evidence);
     }
-    write_json_copy_summary(&mut out, program);
-    write_json_stats(&mut out, program);
-    out
+    write_json_copy_summary(out, program);
 }
 
-fn diagnostics_jsonl(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_json_query(&mut out, "diagnostics", None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
+fn write_diagnostics_json_body(out: &mut String, program: &Program, files: &[String]) {
     for diagnostic in &program.diagnostics {
-        write_json_diag(&mut out, &files, diagnostic);
+        write_json_diag(out, files, diagnostic);
     }
-    write_json_diag_summary(&mut out, program);
-    write_json_stats(&mut out, program);
-    out
+    write_json_diag_summary(out, program);
 }
 
-fn calls_jsonl(program: &Program) -> String {
-    let files = compact_files(program, CopyMode::None);
-    let mut out = String::new();
-    write_json_query(&mut out, "calls", None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
+fn write_calls_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
     for node in &program.procedures {
         for call in &node.calls {
             write_json_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
     }
-    write_json_stats(&mut out, program);
-    out
 }
 
-fn proc_jsonl(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_proc_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let expanded = expanded_sections(program, &matches);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_json_query(&mut out, &format!("proc:{name}"), Some(matches.len()));
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
     for index in &matches {
-        write_json_proc(&mut out, &files, &program.procedures[*index]);
+        write_json_proc(out, files, &program.procedures[*index]);
     }
     let mut seen = HashSet::new();
     for edge in &edges {
         let outgoing = expanded.contains(&edge.from_index);
         let incoming = matches.iter().any(|index| edge.affects.contains(index));
         if (outgoing || incoming) && seen.insert(edge.key()) {
-            write_json_edge(&mut out, &files, edge);
+            write_json_edge(out, files, edge, evidence);
         }
     }
     for index in &expanded {
         let node = &program.procedures[*index];
         for call in &node.calls {
             write_json_call(
-                &mut out,
-                &files,
+                out,
+                files,
                 &node.name,
                 &call.file,
                 &call.target,
                 call.line,
+                evidence,
             );
         }
         for flow in &node.flows {
-            write_json_flow(&mut out, &files, &node.name, flow);
+            write_json_flow(out, files, &node.name, flow, evidence);
         }
     }
     for diagnostic in &program.diagnostics {
@@ -419,72 +649,107 @@ fn proc_jsonl(program: &Program, name: &str) -> String {
             .as_deref()
             .is_some_and(|target| target.eq_ignore_ascii_case(name))
         {
-            write_json_diag(&mut out, &files, diagnostic);
+            write_json_diag(out, files, diagnostic);
         }
     }
-    write_json_stats(&mut out, program);
-    out
 }
 
-fn callers_jsonl(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_callers_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_json_query(&mut out, &format!("callers:{name}"), Some(matches.len()));
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
     for index in &matches {
-        write_json_proc(&mut out, &files, &program.procedures[*index]);
+        write_json_proc(out, files, &program.procedures[*index]);
     }
     for edge in &edges {
         if matches.iter().any(|index| edge.affects.contains(index)) {
-            write_json_edge(&mut out, &files, edge);
+            write_json_edge(out, files, edge, evidence);
         }
     }
-    write_json_stats(&mut out, program);
-    out
 }
 
-fn callees_jsonl(program: &Program, name: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_callees_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    name: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let matches = matching_procedures(program, name);
     let expanded = expanded_sections(program, &matches);
     let edges = edge_facts(program);
-    let mut out = String::new();
-    write_json_query(&mut out, &format!("callees:{name}"), Some(matches.len()));
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
     for index in &matches {
-        write_json_proc(&mut out, &files, &program.procedures[*index]);
+        write_json_proc(out, files, &program.procedures[*index]);
     }
     for edge in &edges {
         if expanded.contains(&edge.from_index) {
-            write_json_edge(&mut out, &files, edge);
+            write_json_edge(out, files, edge, evidence);
         }
     }
-    write_json_stats(&mut out, program);
-    out
 }
 
-fn flow_jsonl(program: &Program, symbol: &str) -> String {
-    let files = compact_files(program, CopyMode::None);
+fn write_flow_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    symbol: &str,
+    evidence: &EvidenceIndex<'_>,
+) {
     let mut count = 0usize;
-    let mut out = String::new();
-    write_json_query(&mut out, &format!("flow:{symbol}"), None);
-    write_json_meta(&mut out, program);
-    write_json_files(&mut out, &files);
     for node in &program.procedures {
         for flow in &node.flows {
             if flow_matches(flow, symbol) {
                 count += 1;
-                write_json_flow(&mut out, &files, &node.name, flow);
+                write_json_flow(out, files, &node.name, flow, evidence);
             }
         }
     }
     let _ = writeln!(out, "{{\"type\":\"query-stats\",\"matches\":{count}}}");
-    write_json_stats(&mut out, program);
-    out
+}
+
+fn write_full_json_body(
+    out: &mut String,
+    program: &Program,
+    files: &[String],
+    evidence: &EvidenceIndex<'_>,
+) {
+    for copy in &program.copies {
+        write_json_copy(out, files, copy, evidence);
+    }
+    for item in &program.data_items {
+        write_json_data(out, files, item);
+    }
+    for node in &program.procedures {
+        write_json_proc(out, files, node);
+    }
+    let edges = edge_facts(program);
+    for (index, node) in program.procedures.iter().enumerate() {
+        for edge in edges.iter().filter(|edge| edge.from_index == index) {
+            write_json_edge(out, files, edge, evidence);
+        }
+        for call in &node.calls {
+            write_json_call(
+                out,
+                files,
+                &node.name,
+                &call.file,
+                &call.target,
+                call.line,
+                evidence,
+            );
+        }
+        for flow in &node.flows {
+            write_json_flow(out, files, &node.name, flow, evidence);
+        }
+    }
+    for diagnostic in &program.diagnostics {
+        write_json_diag(out, files, diagnostic);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -821,21 +1086,42 @@ fn write_text_files(out: &mut String, files: &[String]) {
     }
 }
 
-fn write_text_copy(out: &mut String, files: &[String], copy: &crate::model::CopyEvent) {
+fn text_evidence(evidence: &EvidenceIndex<'_>, file: &str, line: usize) -> String {
+    evidence
+        .get(file, line)
+        .map(|text| format!(" text={}", json(text)))
+        .unwrap_or_default()
+}
+
+fn json_evidence(evidence: &EvidenceIndex<'_>, file: &str, line: usize) -> String {
+    evidence
+        .get(file, line)
+        .map(|text| format!(",\"text\":{}", json(text)))
+        .unwrap_or_default()
+}
+
+fn write_text_copy(
+    out: &mut String,
+    files: &[String],
+    copy: &crate::model::CopyEvent,
+    evidence: &EvidenceIndex<'_>,
+) {
     let path_file = copy
         .resolved_path
         .as_deref()
         .map(|path| fid(files, path))
         .unwrap_or(0);
+    let evidence_text = text_evidence(evidence, &copy.origin_file, copy.line);
     let _ = writeln!(
         out,
-        "copy file={} line={} name={} status={} path_file={} depth={}",
+        "copy file={} line={} name={} status={} path_file={} depth={}{}",
         fid(files, &copy.origin_file),
         copy.line,
         atom(&copy.name),
         copy.status,
         path_file,
-        copy.depth
+        copy.depth,
+        evidence_text
     );
 }
 
@@ -874,17 +1160,44 @@ fn write_text_proc(out: &mut String, files: &[String], node: &crate::model::Proc
     );
 }
 
-fn write_text_edge(out: &mut String, files: &[String], edge: &EdgeFact<'_>) {
+fn write_text_data(out: &mut String, files: &[String], item: &crate::model::DataItem) {
     let _ = writeln!(
         out,
-        "edge file={} kind={} from={} to={} qualifier={} line={} resolution={}",
+        "data file={} name={} level={} line={} parent={} pic={}",
+        fid(files, &item.file),
+        atom(&item.name),
+        item.level,
+        item.line,
+        item.parent
+            .as_deref()
+            .map(atom)
+            .unwrap_or_else(|| "-".into()),
+        item.pic.as_deref().map(atom).unwrap_or_else(|| "-".into())
+    );
+}
+
+fn write_text_edge(
+    out: &mut String,
+    files: &[String],
+    edge: &EdgeFact<'_>,
+    evidence: &EvidenceIndex<'_>,
+) {
+    let evidence_text = if matches!(edge.kind, "perform" | "goto") {
+        text_evidence(evidence, edge.file, edge.line)
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "edge file={} kind={} from={} to={} qualifier={} line={} resolution={}{}",
         fid(files, edge.file),
         edge.kind,
         atom(edge.from),
         atom(&edge.to),
         edge.qualifier.map(atom).unwrap_or_else(|| "-".into()),
         edge.line,
-        edge.resolution
+        edge.resolution,
+        evidence_text
     );
 }
 
@@ -895,27 +1208,38 @@ fn write_text_call(
     file: &str,
     target: &str,
     line: usize,
+    evidence: &EvidenceIndex<'_>,
 ) {
+    let evidence_text = text_evidence(evidence, file, line);
     let _ = writeln!(
         out,
-        "call file={} from={} target={} line={}",
+        "call file={} from={} target={} line={}{}",
         fid(files, file),
         atom(from),
         atom(target),
-        line
+        line,
+        evidence_text
     );
 }
 
-fn write_text_flow(out: &mut String, files: &[String], from: &str, flow: &crate::model::Flow) {
+fn write_text_flow(
+    out: &mut String,
+    files: &[String],
+    from: &str,
+    flow: &crate::model::Flow,
+    evidence: &EvidenceIndex<'_>,
+) {
+    let evidence_text = text_evidence(evidence, &flow.file, flow.line);
     let _ = writeln!(
         out,
-        "flow file={} from={} op={} line={} read={} write={}",
+        "flow file={} from={} op={} line={} read={} write={}{}",
         fid(files, &flow.file),
         atom(from),
         flow.op,
         flow.line,
         list(&flow.reads),
-        list(&flow.writes)
+        list(&flow.writes),
+        evidence_text
     );
 }
 
@@ -1015,21 +1339,28 @@ fn write_json_files(out: &mut String, files: &[String]) {
     }
 }
 
-fn write_json_copy(out: &mut String, files: &[String], copy: &crate::model::CopyEvent) {
+fn write_json_copy(
+    out: &mut String,
+    files: &[String],
+    copy: &crate::model::CopyEvent,
+    evidence: &EvidenceIndex<'_>,
+) {
     let path_file = copy
         .resolved_path
         .as_deref()
         .map(|path| fid(files, path))
         .unwrap_or(0);
+    let evidence_text = json_evidence(evidence, &copy.origin_file, copy.line);
     let _ = writeln!(
         out,
-        "{{\"type\":\"copy\",\"file\":{},\"line\":{},\"name\":{},\"status\":{},\"path_file\":{},\"depth\":{}}}",
+        "{{\"type\":\"copy\",\"file\":{},\"line\":{},\"name\":{},\"status\":{},\"path_file\":{},\"depth\":{}{}}}",
         fid(files, &copy.origin_file),
         copy.line,
         json(&copy.name),
         json(&copy.status),
         path_file,
-        copy.depth
+        copy.depth,
+        evidence_text
     );
 }
 
@@ -1073,17 +1404,41 @@ fn write_json_proc(out: &mut String, files: &[String], node: &crate::model::Proc
     );
 }
 
-fn write_json_edge(out: &mut String, files: &[String], edge: &EdgeFact<'_>) {
+fn write_json_data(out: &mut String, files: &[String], item: &crate::model::DataItem) {
     let _ = writeln!(
         out,
-        "{{\"type\":\"edge\",\"file\":{},\"kind\":\"{}\",\"from\":{},\"to\":{},\"qualifier\":{},\"line\":{},\"resolution\":\"{}\"}}",
+        "{{\"type\":\"data\",\"file\":{},\"name\":{},\"level\":{},\"line\":{},\"parent\":{},\"pic\":{}}}",
+        fid(files, &item.file),
+        json(&item.name),
+        item.level,
+        item.line,
+        item.parent.as_deref().map(json).unwrap_or_else(|| "null".into()),
+        item.pic.as_deref().map(json).unwrap_or_else(|| "null".into())
+    );
+}
+
+fn write_json_edge(
+    out: &mut String,
+    files: &[String],
+    edge: &EdgeFact<'_>,
+    evidence: &EvidenceIndex<'_>,
+) {
+    let evidence_text = if matches!(edge.kind, "perform" | "goto") {
+        json_evidence(evidence, edge.file, edge.line)
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{{\"type\":\"edge\",\"file\":{},\"kind\":\"{}\",\"from\":{},\"to\":{},\"qualifier\":{},\"line\":{},\"resolution\":\"{}\"{}}}",
         fid(files, edge.file),
         edge.kind,
         json(edge.from),
         json(&edge.to),
         edge.qualifier.map(json).unwrap_or_else(|| "null".into()),
         edge.line,
-        edge.resolution
+        edge.resolution,
+        evidence_text
     );
 }
 
@@ -1094,27 +1449,38 @@ fn write_json_call(
     file: &str,
     target: &str,
     line: usize,
+    evidence: &EvidenceIndex<'_>,
 ) {
+    let evidence_text = json_evidence(evidence, file, line);
     let _ = writeln!(
         out,
-        "{{\"type\":\"call\",\"file\":{},\"from\":{},\"target\":{},\"line\":{}}}",
+        "{{\"type\":\"call\",\"file\":{},\"from\":{},\"target\":{},\"line\":{}{}}}",
         fid(files, file),
         json(from),
         json(target),
-        line
+        line,
+        evidence_text
     );
 }
 
-fn write_json_flow(out: &mut String, files: &[String], from: &str, flow: &crate::model::Flow) {
+fn write_json_flow(
+    out: &mut String,
+    files: &[String],
+    from: &str,
+    flow: &crate::model::Flow,
+    evidence: &EvidenceIndex<'_>,
+) {
+    let evidence_text = json_evidence(evidence, &flow.file, flow.line);
     let _ = writeln!(
         out,
-        "{{\"type\":\"flow\",\"file\":{},\"from\":{},\"op\":{},\"line\":{},\"reads\":{},\"writes\":{}}}",
+        "{{\"type\":\"flow\",\"file\":{},\"from\":{},\"op\":{},\"line\":{},\"reads\":{},\"writes\":{}{}}}",
         fid(files, &flow.file),
         json(from),
         json(&flow.op),
         flow.line,
         json_array(&flow.reads),
-        json_array(&flow.writes)
+        json_array(&flow.writes),
+        evidence_text
     );
 }
 

@@ -15,12 +15,12 @@ Legible is a deterministic extractor. Prefer its output over manually inferring 
 
 ## Query discipline
 
-Do not read the full `.legible` artifact unless the task genuinely requires whole-program detail. Start small, then query exact slices.
+Do not read the full `.legible` artifact unless the task genuinely requires whole-program detail. Start small, then query exact slices. Batch every query you already know you need into ONE invocation with repeated `--select`, and add `--evidence`.
 
 Use the release binary when available:
 
 ```sh
-target/release/legible PROGRAM.CBL --copy-path COPYBOOK_DIR --select summary
+target/release/legible PROGRAM.CBL --copy-path COPYBOOK_DIR --evidence --select summary
 ```
 
 If the binary is not built, use `cargo run -q --` from the repository root or `cargo build --release` first.
@@ -40,7 +40,7 @@ Useful selectors:
 --select full                 # full structural artifact; use sparingly
 ```
 
-Add `--format jsonl` when programmatically consuming output. Text format is usually best for direct agent reading.
+Add `--format jsonl` when programmatically consuming output. Text format is usually best for direct agent reading. For small programs (roughly under 500 lines) that you can read in one go, reading the source directly is cheaper than querying.
 
 ## Interpretation rules
 
@@ -57,7 +57,7 @@ Add `--format jsonl` when programmatically consuming output. Text format is usua
 
 ## Source inspection pattern
 
-Use Legible line references to inspect only narrow source ranges. For example, if a procedure or edge points at line 658, read around that line rather than the whole file.
+When a record carries `text=`, treat the mechanically extracted fact as confirmed by that source line; do not re-open the raw source just to re-check it. Open raw source only for facts Legible does not extract. Otherwise, use Legible line references to inspect only narrow source ranges. For example, if a procedure or edge points at line 658, read around that line rather than the whole file.
 
 When answering, distinguish:
 

@@ -1,5 +1,5 @@
 use crate::model::{
-    CopyEvent, Diagnostic, ExpandedSource, SourceFormat, SourceLine, Token, TokenKind,
+    CopyEvent, Diagnostic, EvidenceLine, ExpandedSource, SourceFormat, SourceLine, Token, TokenKind,
 };
 use encoding_rs::{EUC_JP, SHIFT_JIS};
 use std::collections::HashSet;
@@ -17,7 +17,8 @@ pub struct CopyCache {
 #[derive(Default)]
 struct CopyCacheInner {
     resolved: std::collections::HashMap<String, Option<PathBuf>>,
-    normalized: std::collections::HashMap<String, (SourceFormat, Vec<SourceLine>)>,
+    normalized:
+        std::collections::HashMap<String, (SourceFormat, Vec<SourceLine>, Vec<EvidenceLine>)>,
 }
 
 impl CopyCache {
@@ -52,8 +53,12 @@ pub fn expand_source_with_cache(
     };
     let input_name = input.to_string_lossy().to_string();
     let normalize_started = Instant::now();
-    let (lines, physical_lines) = normalize_lines(&bytes, &input_name, detected);
+    let (lines, physical_lines, evidence_lines) = normalize_lines(&bytes, &input_name, detected);
     let normalize_us = normalize_started.elapsed().as_micros();
+    let evidence_seen = evidence_lines
+        .iter()
+        .map(|line| (line.file.clone(), line.line))
+        .collect();
 
     let mut state = ExpandState {
         extra_copy_paths,
@@ -61,6 +66,8 @@ pub fn expand_source_with_cache(
         copies: Vec::new(),
         diagnostics: Vec::new(),
         stack: Vec::new(),
+        evidence_lines,
+        evidence_seen,
     };
     let mut out = Vec::new();
     let copy_expand_started = Instant::now();
@@ -76,6 +83,7 @@ pub fn expand_source_with_cache(
 
     Ok(ExpandedSource {
         lines: out,
+        evidence_lines: state.evidence_lines,
         copies: state.copies,
         diagnostics: state.diagnostics,
         source_format: detected,
@@ -90,6 +98,8 @@ struct ExpandState<'a> {
     copies: Vec<CopyEvent>,
     diagnostics: Vec<Diagnostic>,
     stack: Vec<String>,
+    evidence_lines: Vec<EvidenceLine>,
+    evidence_seen: HashSet<(String, usize)>,
 }
 
 impl<'a> ExpandState<'a> {
@@ -120,7 +130,10 @@ impl<'a> ExpandState<'a> {
         value
     }
 
-    fn normalized_copy_lines(&self, path: &Path) -> io::Result<(SourceFormat, Vec<SourceLine>)> {
+    fn normalized_copy_lines(
+        &self,
+        path: &Path,
+    ) -> io::Result<(SourceFormat, Vec<SourceLine>, Vec<EvidenceLine>)> {
         let key = canonical_key(path);
         if let Some(value) = self
             .copy_cache
@@ -136,8 +149,8 @@ impl<'a> ExpandState<'a> {
         let bytes = fs::read(path)?;
         let copy_name = path.to_string_lossy().to_string();
         let format = detect_format(&bytes);
-        let (lines, _) = normalize_lines(&bytes, &copy_name, format);
-        let value = (format, lines);
+        let (lines, _, evidence_lines) = normalize_lines(&bytes, &copy_name, format);
+        let value = (format, lines, evidence_lines);
         self.copy_cache
             .inner
             .write()
@@ -145,6 +158,14 @@ impl<'a> ExpandState<'a> {
             .normalized
             .insert(key, value.clone());
         Ok(value)
+    }
+
+    fn add_evidence(&mut self, lines: &[EvidenceLine]) {
+        for line in lines {
+            if self.evidence_seen.insert((line.file.clone(), line.line)) {
+                self.evidence_lines.push(line.clone());
+            }
+        }
     }
 
     fn expand_lines(
@@ -218,7 +239,8 @@ impl<'a> ExpandState<'a> {
                                 }
                                 if !cyclic {
                                     match self.normalized_copy_lines(&copy_path) {
-                                        Ok((_format, copy_lines)) => {
+                                        Ok((_format, copy_lines, copy_evidence)) => {
+                                            self.add_evidence(&copy_evidence);
                                             let mut expanded = Vec::new();
                                             self.expand_lines(
                                                 &copy_lines,
@@ -602,15 +624,38 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
     }
 }
 
-fn normalize_lines(bytes: &[u8], file: &str, format: SourceFormat) -> (Vec<SourceLine>, usize) {
+fn evidence_text(raw: &[u8], format: SourceFormat, encoding: SourceEncoding) -> String {
+    let decoded = decode_source_bytes(raw, encoding);
+    let columns: String = match format {
+        SourceFormat::Fixed => decoded.chars().skip(6).take(66).collect(),
+        SourceFormat::Free => decoded,
+    };
+    let collapsed = columns.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(160).collect()
+}
+
+fn normalize_lines(
+    bytes: &[u8],
+    file: &str,
+    format: SourceFormat,
+) -> (Vec<SourceLine>, usize, Vec<EvidenceLine>) {
     let encoding = detect_encoding(bytes);
     let mut lines: Vec<SourceLine> = Vec::new();
+    let mut evidence_lines: Vec<EvidenceLine> = Vec::new();
     let mut physical = 0usize;
     for raw in bytes.split(|b| *b == b'\n') {
         physical += 1;
         let mut raw = raw;
         if raw.ends_with(b"\r") {
             raw = &raw[..raw.len() - 1];
+        }
+        let evidence = evidence_text(raw, format, encoding);
+        if !evidence.is_empty() {
+            evidence_lines.push(EvidenceLine {
+                file: file.to_string(),
+                line: physical,
+                text: evidence,
+            });
         }
         let (content, indicator, base_col) = match format {
             SourceFormat::Fixed => {
@@ -653,7 +698,7 @@ fn normalize_lines(bytes: &[u8], file: &str, format: SourceFormat) -> (Vec<Sourc
     if bytes.ends_with(b"\n") {
         physical = physical.saturating_sub(1);
     }
-    (lines, physical)
+    (lines, physical, evidence_lines)
 }
 
 pub fn tokenize(lines: &[SourceLine]) -> Vec<Token> {

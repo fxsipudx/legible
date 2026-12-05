@@ -40,6 +40,7 @@ pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
     compute_reachability(&mut procedures, &mut diagnostics);
 
     Program {
+        evidence_lines: expanded.evidence_lines,
         program_id,
         path: input_path,
         source_format: expanded.source_format,
