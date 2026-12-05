@@ -41,6 +41,44 @@ The same script checks deterministic objective probes: procedure/reachability co
 
 This is evidence for the context-size design hypothesis, not yet a controlled agent-quality ablation. A raw-vs-Legible task benchmark with independent agent runs remains necessary.
 
+## v1 agent benchmark: Devin SWE-2.1 Medium screen
+
+The preregistered 18-run small-sample screen was executed on 2026-12-05 with Devin CLI `3000.16.16`, exact requested model `swe-2-1-medium`, sandboxed isolated workspaces, disabled subagents, disabled documented external config importers, restricted network/web access, and ATIF transcript export. All 18 runs wrote parseable answers; all served-model annotations were SWE-2.1 Medium/`swe-2-1-medium`. Automated transcript audit found zero web-tool calls, zero network shell commands, zero references to denied repository/benchmark roots, and zero parent-directory traversal attempts. Sanitized aggregates are committed at `bench/results/2026-12-05-devin-swe-2-1-medium/`; verbose ATIF transcripts remain local because they contain harness-local absolute paths and large system/tool context.
+
+Token figures are cumulative prompt/input tokens across all model steps, including cached prompt tokens. They are not unique bytes read. Devin's fixed harness context is substantial — roughly 12.5k prompt tokens before the first action — so fixed overhead dominates small tasks.
+
+| condition | mean accuracy | mean input tokens | input-token ratio vs raw |
+|---|---:|---:|---:|
+| raw | 0.990196 | 149,793 | 1.000 |
+| full | 1.000000 | 130,624 | 0.872 |
+| select | 1.000000 | 115,855 | 0.773 |
+
+The preregistered decision rule did **not** pass:
+
+- select-minus-raw accuracy gain: `+0.009804`, far below the required `+0.10`
+- select/raw input-token ratio: `0.773`, missing the required `<=0.70`
+- select-minus-full accuracy delta: `0.0`
+- select/full input-token ratio: `0.887`, far above the required `<=0.50`
+
+Therefore the registered result is **not strong support for selective retrieval** and **not evidence that select is preferable to full artifacts** under the strict screen. This negative/inconclusive result matters: the byte-size probe alone would have overstated the current product proof.
+
+The per-program pattern is more informative:
+
+| program | raw mean tokens | full mean tokens | select mean tokens | select/raw | select/full |
+|---|---:|---:|---:|---:|---:|
+| ORCBUPMAIN, small/easy | 64,132 | 56,343 | 69,492 | 1.084 | 1.233 |
+| ORCGM01, large/nasty | 235,454 | 204,905 | 162,218 | 0.689 | 0.792 |
+
+Interpretation:
+
+1. On the large nasty program, selective retrieval had the lowest mean input tokens: about **31.1% fewer than raw** and **20.8% fewer than full**, with perfect accuracy in all three replicates.
+2. On the small easy program, selective retrieval was counterproductive: agents could answer directly from source, and the skill/tool overhead cost more than it saved.
+3. Accuracy was near ceiling overall. The only scored error was in raw `ORCGM01` replicate 3: the agent found the commented-out evidence line but still misclassified the section as `entry` rather than `none`. Full and select answered that trap correctly in every replicate.
+4. Agents rationally did not always use available structure. In select, Legible was used in 3/3 large-program runs but only 1/3 small-program runs. In full, the artifact was opened in 3/3 large-program runs and 2/3 small-program runs.
+5. Wall time is not meaningful as a performance endpoint here: `ORCBUPMAIN` select replicate 2 took 2,027 seconds despite normal token usage because adjacent transcript steps have an approximately 31-minute timestamp gap; this looks like harness/model-service latency rather than task work.
+
+The main product lesson is narrower but real: Legible's current value appears when the program is large enough that mechanical structure retrieval replaces agent search and rereading. It does not help when the whole program is trivially inspectable. The next experiment should use harder tasks/programs that avoid the accuracy ceiling, more replicates, and skill/prompt variants that measure whether agents can trust correct deterministic slices without unnecessary raw-source verification.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:
@@ -146,7 +184,7 @@ Completed in v1: selective `--select` queries, compact query-specific file table
 
 Highest-value remaining work:
 
-- Execute the preregistered raw-vs-Legible agent benchmark now implemented under `bench/`. Measure input/output tokens, correctness, hallucinated structure, unknown handling, tool-result bytes, and source/artifact access. The byte-size probe is necessary evidence but not sufficient proof of agent value. The Devin CLI runner is implemented and registered as the primary external-validity harness using SWE-2.1 Medium; execution is currently blocked only because the local Devin CLI is not authenticated.
+- Build benchmark v2 from the completed Devin screen: choose harder/larger tasks that avoid the accuracy ceiling, increase replicates enough to estimate variance, preserve transcript/security auditing, and test whether a more opinionated Legible skill can reduce redundant raw-source verification without increasing hallucination.
 - Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.
 - Parse ORCA build metadata enough to generate or ingest `MCPAREA` provenance as explicit evidence.
 - Add explicit `--encoding` configuration for cases heuristic detection cannot settle, especially EBCDIC/CP930-family input.
