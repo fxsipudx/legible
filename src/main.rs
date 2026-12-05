@@ -163,7 +163,14 @@ fn main() {
     let Some(input) = input else { usage() };
     let started = Instant::now();
     let expand_started = Instant::now();
-    let expanded = match source::expand_source(&input, &copy_paths, &source_format) {
+    let copy_cache = source::CopyCache::new();
+    let expanded = match source::expand_source_with_options(
+        &input,
+        &copy_paths,
+        &source_format,
+        &copy_cache,
+        evidence,
+    ) {
         Ok(expanded) => expanded,
         Err(err) => {
             eprintln!("legible: {}: {err}", input.display());

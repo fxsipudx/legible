@@ -153,7 +153,7 @@ fn parse_data_items(
         out.push(DataItem {
             name: name.clone(),
             level: level_num,
-            file: name_token.file.clone(),
+            file: name_token.file.as_ref().to_string(),
             line: name_token.line,
             parent,
             pic,
@@ -219,7 +219,7 @@ fn parse_procedures(
         nodes.push(ProcNode {
             name,
             kind,
-            file: token.file.clone(),
+            file: token.file.as_ref().to_string(),
             line: token.line,
             order: 0,
             start_token: i,
@@ -259,7 +259,8 @@ fn scan_procedure_statements(
     let mut conditional_depth = 0i32;
     let mut reported_exec_sql = HashSet::new();
 
-    for i in proc_pos..tokens.len() {
+    let mut i = proc_pos;
+    while i < tokens.len() {
         if let Some(index) = starts.get(&i) {
             current = Some(*index);
             conditional_depth = 0;
@@ -279,10 +280,31 @@ fn scan_procedure_statements(
             if tokens[i].kind == TokenKind::Punct && tokens[i].text == "." {
                 conditional_depth = 0;
             }
+            i += 1;
             continue;
         };
 
         if is_word {
+            if upper == "EXEC" {
+                let end_exec = find_end_exec(tokens, i);
+                handle_exec_block(
+                    tokens,
+                    i,
+                    end_exec,
+                    node_index,
+                    conditional_depth,
+                    nodes,
+                    diagnostics,
+                    &mut reported_exec_sql,
+                );
+                i = if end_exec < tokens.len() {
+                    end_exec + 1
+                } else {
+                    tokens.len()
+                };
+                continue;
+            }
+
             match upper {
                 "PERFORM" => {
                     let exit_perform = i > 0 && tokens[i - 1].text == "EXIT";
@@ -297,23 +319,25 @@ fn scan_procedure_statements(
                                 target,
                                 qualifier,
                                 thru_target: thru,
-                                file: tokens[i].file.clone(),
+                                file: tokens[i].file.as_ref().to_string(),
                                 line: tokens[i].line,
                             });
                         }
                     }
                 }
                 "GO" => {
-                    if let Some((target, qualifier)) = parse_goto_target(tokens, i) {
-                        nodes[node_index].refs.push(ProcRef {
-                            kind: RefKind::Goto,
-                            target,
-                            qualifier,
-                            thru_target: None,
-                            file: tokens[i].file.clone(),
-                            line: tokens[i].line,
-                        });
-                        if conditional_depth == 0 {
+                    if let Some((targets, depending)) = parse_goto_targets(tokens, i) {
+                        for (target, qualifier) in targets {
+                            nodes[node_index].refs.push(ProcRef {
+                                kind: RefKind::Goto,
+                                target,
+                                qualifier,
+                                thru_target: None,
+                                file: tokens[i].file.as_ref().to_string(),
+                                line: tokens[i].line,
+                            });
+                        }
+                        if !depending && conditional_depth == 0 {
                             nodes[node_index].unconditional_goto = true;
                         }
                     }
@@ -322,7 +346,7 @@ fn scan_procedure_statements(
                     if let Some(target) = parse_call_target(tokens, i) {
                         nodes[node_index].calls.push(ExternalCall {
                             target,
-                            file: tokens[i].file.clone(),
+                            file: tokens[i].file.as_ref().to_string(),
                             line: tokens[i].line,
                         });
                     }
@@ -343,7 +367,7 @@ fn scan_procedure_statements(
                             op: "READ".into(),
                             reads: vec![format!("file:{target}")],
                             writes: Vec::new(),
-                            file: tokens[i].file.clone(),
+                            file: tokens[i].file.as_ref().to_string(),
                             line: tokens[i].line,
                         });
                     }
@@ -354,33 +378,19 @@ fn scan_procedure_statements(
                             op: upper.to_string(),
                             reads: vec![target],
                             writes: vec!["external-file".into()],
-                            file: tokens[i].file.clone(),
+                            file: tokens[i].file.as_ref().to_string(),
                             line: tokens[i].line,
                         });
                     }
                 }
                 "ALTER" => {
                     diagnostics.push(Diagnostic::warn(
-                    "alter-present",
-                    &tokens[i].file,
-                    tokens[i].line,
-                    None,
-                    "ALTER present; deterministic reachability is conservative around altered GO TO".into(),
-                ));
-                }
-                "EXEC" => {
-                    if i + 1 < tokens.len()
-                        && tokens[i + 1].text == "SQL"
-                        && reported_exec_sql.insert(node_index)
-                    {
-                        diagnostics.push(Diagnostic::warn(
-                            "exec-sql-opaque",
-                            &tokens[i].file,
-                            tokens[i].line,
-                            None,
-                            "EXEC SQL block treated as opaque in v0".into(),
-                        ));
-                    }
+                        "alter-present",
+                        &tokens[i].file,
+                        tokens[i].line,
+                        None,
+                        "ALTER present; deterministic reachability is conservative around altered GO TO".into(),
+                    ));
                 }
                 _ => {}
             }
@@ -399,6 +409,176 @@ fn scan_procedure_statements(
         if tokens[i].kind == TokenKind::Punct && tokens[i].text == "." {
             conditional_depth = 0;
         }
+        i += 1;
+    }
+}
+
+fn find_end_exec(tokens: &[Token], exec: usize) -> usize {
+    tokens
+        .iter()
+        .enumerate()
+        .skip(exec + 1)
+        .find(|(_, token)| token.kind == TokenKind::Word && token.text == "END-EXEC")
+        .map(|(index, _)| index)
+        .unwrap_or(tokens.len())
+}
+
+fn handle_exec_block(
+    tokens: &[Token],
+    exec: usize,
+    end_exec: usize,
+    node_index: usize,
+    conditional_depth: i32,
+    nodes: &mut [ProcNode],
+    diagnostics: &mut Vec<Diagnostic>,
+    reported_exec_sql: &mut HashSet<usize>,
+) {
+    if exec + 1 >= end_exec {
+        return;
+    }
+    match tokens[exec + 1].text.as_str() {
+        "SQL" => {
+            if reported_exec_sql.insert(node_index) {
+                diagnostics.push(Diagnostic::warn(
+                    "exec-sql-opaque",
+                    &tokens[exec].file,
+                    tokens[exec].line,
+                    None,
+                    "EXEC SQL block treated as opaque in v0".into(),
+                ));
+            }
+        }
+        "CICS" => handle_cics_block(tokens, exec, end_exec, node_index, conditional_depth, nodes),
+        _ => {}
+    }
+}
+
+fn handle_cics_block(
+    tokens: &[Token],
+    exec: usize,
+    end_exec: usize,
+    node_index: usize,
+    conditional_depth: i32,
+    nodes: &mut [ProcNode],
+) {
+    if exec + 2 >= end_exec {
+        return;
+    }
+    let cmd = tokens[exec + 2].text.as_str();
+    match cmd {
+        "LINK" | "XCTL" => {
+            if let Some(value) = parenthesized_option(tokens, exec + 3, end_exec, "PROGRAM") {
+                if let Some(target) = external_target(value) {
+                    nodes[node_index].calls.push(ExternalCall {
+                        target,
+                        file: tokens[exec].file.as_ref().to_string(),
+                        line: tokens[exec].line,
+                    });
+                }
+            }
+            if cmd == "XCTL" && conditional_depth == 0 {
+                nodes[node_index].terminal = Some("cics-xctl".into());
+            }
+        }
+        "RETURN" => {
+            if conditional_depth == 0 {
+                nodes[node_index].terminal = Some("cics-return".into());
+            }
+        }
+        "HANDLE" => {
+            if exec + 3 >= end_exec {
+                return;
+            }
+            match tokens[exec + 3].text.as_str() {
+                "CONDITION" | "AID" => {
+                    let mut scan = exec + 4;
+                    while scan + 3 < end_exec {
+                        if tokens[scan].kind == TokenKind::Word
+                            && tokens[scan + 1].text == "("
+                            && is_name_token(&tokens[scan + 2])
+                            && tokens[scan + 3].text == ")"
+                        {
+                            push_exec_goto(nodes, node_index, tokens, exec, &tokens[scan + 2]);
+                        }
+                        scan += 1;
+                    }
+                }
+                "ABEND" => {
+                    let mut scan = exec + 4;
+                    while scan + 3 < end_exec {
+                        if tokens[scan].kind == TokenKind::Word
+                            && tokens[scan + 1].text == "("
+                            && tokens[scan + 3].text == ")"
+                        {
+                            let value = &tokens[scan + 2];
+                            match tokens[scan].text.as_str() {
+                                "LABEL" if is_name_token(value) => {
+                                    push_exec_goto(nodes, node_index, tokens, exec, value);
+                                }
+                                "PROGRAM" => {
+                                    if let Some(target) = external_target(value) {
+                                        nodes[node_index].calls.push(ExternalCall {
+                                            target,
+                                            file: tokens[exec].file.as_ref().to_string(),
+                                            line: tokens[exec].line,
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        scan += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_exec_goto(
+    nodes: &mut [ProcNode],
+    node_index: usize,
+    tokens: &[Token],
+    exec: usize,
+    target: &Token,
+) {
+    nodes[node_index].refs.push(ProcRef {
+        kind: RefKind::Goto,
+        target: target.text.clone(),
+        qualifier: None,
+        thru_target: None,
+        file: tokens[exec].file.as_ref().to_string(),
+        line: tokens[exec].line,
+    });
+}
+
+fn parenthesized_option<'a>(
+    tokens: &'a [Token],
+    start: usize,
+    end: usize,
+    option: &str,
+) -> Option<&'a Token> {
+    let mut scan = start;
+    while scan + 3 < end {
+        if tokens[scan].kind == TokenKind::Word
+            && tokens[scan].text == option
+            && tokens[scan + 1].text == "("
+            && tokens[scan + 3].text == ")"
+        {
+            return Some(&tokens[scan + 2]);
+        }
+        scan += 1;
+    }
+    None
+}
+
+fn external_target(token: &Token) -> Option<String> {
+    match token.kind {
+        TokenKind::StringLit => Some(token.text.clone()),
+        TokenKind::Word | TokenKind::Number => Some(format!("variable:{}", token.text)),
+        TokenKind::Punct => None,
     }
 }
 
@@ -436,14 +616,51 @@ fn parse_perform_target(
     Some((target, qualifier, thru))
 }
 
-fn parse_goto_target(tokens: &[Token], i: usize) -> Option<(String, Option<String>)> {
+fn parse_goto_targets(tokens: &[Token], i: usize) -> Option<(Vec<(String, Option<String>)>, bool)> {
     let mut j = i + 1;
     if j < tokens.len() && tokens[j].text == "TO" {
         j += 1;
     }
-    let target = adjacent_name(tokens, j)?;
-    let (qualifier, _) = parse_qualifier(tokens, j + 1);
-    Some((target, qualifier))
+    let first = adjacent_name(tokens, j)?;
+    let Some(depending) = find_goto_depending(tokens, j + 1) else {
+        let (qualifier, _) = parse_qualifier(tokens, j + 1);
+        return Some((vec![(first, qualifier)], false));
+    };
+
+    let mut targets = Vec::new();
+    while j < depending {
+        if tokens[j].kind == TokenKind::Punct && tokens[j].text == "," {
+            j += 1;
+            continue;
+        }
+        if !is_name_token(&tokens[j]) {
+            j += 1;
+            continue;
+        }
+        let target = tokens[j].text.clone();
+        let (qualifier, scan_start) = parse_qualifier(tokens, j + 1);
+        targets.push((target, qualifier));
+        j = scan_start.min(depending);
+    }
+    if targets.is_empty() {
+        None
+    } else {
+        Some((targets, true))
+    }
+}
+
+fn find_goto_depending(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut scan = start;
+    while scan < tokens.len() && scan < start + 100 {
+        if tokens[scan].text == "DEPENDING" {
+            return Some(scan);
+        }
+        if tokens[scan].text == "." || is_verb(&tokens[scan].text) {
+            return None;
+        }
+        scan += 1;
+    }
+    None
 }
 
 fn parse_qualifier(tokens: &[Token], index: usize) -> (Option<String>, usize) {
@@ -534,7 +751,7 @@ fn parse_move(tokens: &[Token], i: usize) -> Option<Flow> {
         op: "MOVE".into(),
         reads: vec![source],
         writes,
-        file: tokens[i].file.clone(),
+        file: tokens[i].file.as_ref().to_string(),
         line: tokens[i].line,
     })
 }
@@ -564,7 +781,7 @@ fn parse_initialize(tokens: &[Token], i: usize) -> Option<Flow> {
             op: "INITIALIZE".into(),
             reads: Vec::new(),
             writes,
-            file: tokens[i].file.clone(),
+            file: tokens[i].file.as_ref().to_string(),
             line: tokens[i].line,
         })
     }

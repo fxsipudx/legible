@@ -769,3 +769,301 @@ fn cli_rejects_evidence_without_select_and_invalid_queries() {
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("not-a-query"));
     assert!(invalid.stdout.is_empty());
 }
+
+#[test]
+fn fixed_euc_jp_evidence_uses_byte_columns_and_omits_sequence_area() {
+    let dir = temp_dir("euc-jp-evidence-columns");
+    let program_path = dir.join("EVIDJPN.CBL");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"       IDENTIFICATION DIVISION.\n");
+    bytes.extend_from_slice(b"       PROGRAM-ID. EVIDJPN.\n");
+    bytes.extend_from_slice(b"       DATA DIVISION.\n");
+    bytes.extend_from_slice(b"       WORKING-STORAGE SECTION.\n");
+    bytes.extend_from_slice(b"       01  WS-A             PIC X(10).\n");
+    bytes.extend_from_slice(b"       PROCEDURE DIVISION.\n");
+    bytes.extend_from_slice(b"       MAIN SECTION.\n");
+    let mut move_line = b"       ".to_vec();
+    move_line.extend_from_slice(b"    MOVE    \"");
+    move_line.extend_from_slice(&[198, 252, 203, 220, 184, 236]);
+    move_line.extend_from_slice(b"\" TO WS-A");
+    while move_line.len() < 72 {
+        move_line.push(b' ');
+    }
+    move_line.extend_from_slice(b"00998877");
+    bytes.extend_from_slice(&move_line);
+    bytes.extend_from_slice(b"\n           EXIT PROGRAM.\n");
+    fs::write(&program_path, bytes).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_legible");
+    let output = Command::new(binary)
+        .arg(&program_path)
+        .arg("--evidence")
+        .arg("--select")
+        .arg("flow:WS-A")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("text=\"MOVE"));
+    assert!(stdout.contains("日本語"));
+    assert!(!stdout.contains("00998877"));
+}
+
+#[test]
+fn goto_depending_marks_all_targets_and_preserves_fallthrough() {
+    let dir = temp_dir("goto-depending");
+    let program_path = dir.join("GODEP.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. GODEP.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-IDX           PIC 9.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           GO TO P1 P2 DEPENDING ON WS-IDX.\n",
+            "       AFTER-GO SECTION.\n",
+            "           EXIT.\n",
+            "       P1 SECTION.\n",
+            "           EXIT.\n",
+            "       P2 SECTION.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let node = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+    };
+    let main = node("MAIN");
+    assert!(!main.unconditional_goto);
+    assert_eq!(
+        main.refs
+            .iter()
+            .filter(|reference| reference.kind == legible::model::RefKind::Goto)
+            .map(|reference| reference.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["P1", "P2"]
+    );
+    assert_ne!(node("P1").reach_label(), "none");
+    assert_ne!(node("P2").reach_label(), "none");
+    assert_eq!(node("AFTER-GO").reach_label(), "entry");
+}
+
+#[test]
+fn exec_sql_is_opaque_and_does_not_close_enclosing_if() {
+    let dir = temp_dir("exec-sql-opaque");
+    let program_path = dir.join("EXECSQL.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. EXECSQL.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-A           PIC X.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           IF WS-A = \"Y\"\n",
+            "               EXEC SQL\n",
+            "                   SELECT * FROM SOME_TABLE.\n",
+            "                   READ INPUT-FILE\n",
+            "                   PERFORM FAKE-PARA\n",
+            "               END-EXEC\n",
+            "               GOBACK\n",
+            "           END-IF.\n",
+            "       AFTER-MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+            "       FAKE-PARA SECTION.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let main = program
+        .procedures
+        .iter()
+        .find(|node| node.name == "MAIN")
+        .unwrap();
+    assert_eq!(
+        program
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.kind == "exec-sql-opaque")
+            .count(),
+        1
+    );
+    assert!(main
+        .refs
+        .iter()
+        .all(|reference| reference.target != "FAKE-PARA"));
+    assert!(main.flows.iter().all(|flow| flow.op != "READ"));
+    assert!(main.terminal.is_none());
+    let after = program
+        .procedures
+        .iter()
+        .find(|node| node.name == "AFTER-MAIN")
+        .unwrap();
+    assert_eq!(after.reach_label(), "entry");
+    let fake = program
+        .procedures
+        .iter()
+        .find(|node| node.name == "FAKE-PARA")
+        .unwrap();
+    assert_eq!(fake.reach_label(), "none");
+}
+
+#[test]
+fn exec_cics_link_and_xctl_create_calls_and_terminal_edges() {
+    let dir = temp_dir("exec-cics-link-xctl");
+    let program_path = dir.join("CICSXCTL.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. CICSXCTL.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-PGM          PIC X(8).\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXEC CICS LINK PROGRAM('SUBPGM') END-EXEC.\n",
+            "           EXEC CICS XCTL PROGRAM(WS-PGM) END-EXEC.\n",
+            "       DEAD-SEC SECTION.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let main = program
+        .procedures
+        .iter()
+        .find(|node| node.name == "MAIN")
+        .unwrap();
+    assert!(main.calls.iter().any(|call| call.target == "SUBPGM"));
+    assert!(main
+        .calls
+        .iter()
+        .any(|call| call.target == "variable:WS-PGM"));
+    assert_eq!(main.terminal.as_deref(), Some("cics-xctl"));
+    let dead = program
+        .procedures
+        .iter()
+        .find(|node| node.name == "DEAD-SEC")
+        .unwrap();
+    assert_eq!(dead.reach_label(), "none");
+}
+
+#[test]
+fn exec_cics_handle_condition_and_return_control_reachability() {
+    let dir = temp_dir("exec-cics-handle-return");
+    let program_path = dir.join("CICSHNDL.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. CICSHNDL.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXEC CICS HANDLE CONDITION ERROR(ERR-SEC)\n",
+            "               NOTFND(NF-SEC) END-EXEC.\n",
+            "           EXEC CICS RETURN TRANSID('TRN1') END-EXEC.\n",
+            "       DEAD-SEC SECTION.\n",
+            "           EXIT.\n",
+            "       ERR-SEC SECTION.\n",
+            "           EXIT.\n",
+            "       NF-SEC SECTION.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let node = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+    };
+    assert_eq!(node("MAIN").terminal.as_deref(), Some("cics-return"));
+    assert_ne!(node("ERR-SEC").reach_label(), "none");
+    assert_ne!(node("NF-SEC").reach_label(), "none");
+    assert_eq!(node("DEAD-SEC").reach_label(), "none");
+    let goto_targets = node("MAIN")
+        .refs
+        .iter()
+        .filter(|reference| reference.kind == legible::model::RefKind::Goto)
+        .map(|reference| reference.target.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(goto_targets, vec!["ERR-SEC", "NF-SEC"]);
+}
+
+#[test]
+fn undelimited_copy_replacing_uses_identifier_boundaries_outside_literals() {
+    let dir = temp_dir("copy-replacing-undelimited");
+    let copy_dir = dir.join("copy");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::write(
+        copy_dir.join("BOOK"),
+        concat!(
+            "       01  OLD-NAME          PIC X(08).\n",
+            "       01  MY-OLD-NAME       PIC X(08).\n",
+            "       01  LIT-NAME          PIC X(08) VALUE \"OLD-NAME\".\n",
+        ),
+    )
+    .unwrap();
+    let program_path = dir.join("COPYREP.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. COPYREP.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "           COPY BOOK REPLACING OLD-NAME BY NEW-NAME.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[copy_dir], "fixed").unwrap();
+    let expanded_text = expanded
+        .lines
+        .iter()
+        .map(|line| line.text.as_ref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(expanded_text.contains("01  NEW-NAME"));
+    assert!(expanded_text.contains("01  MY-OLD-NAME"));
+    assert!(expanded_text.contains("VALUE \"OLD-NAME\""));
+
+    let program = parse::analyze(expanded, program_path);
+    assert!(program
+        .data_items
+        .iter()
+        .any(|item| item.name == "NEW-NAME"));
+    assert!(program
+        .data_items
+        .iter()
+        .any(|item| item.name == "MY-OLD-NAME"));
+    assert!(!program
+        .data_items
+        .iter()
+        .any(|item| item.name == "MY-NEW-NAME"));
+}

@@ -2,7 +2,8 @@ use crate::model::{
     CopyEvent, Diagnostic, EvidenceLine, ExpandedSource, SourceFormat, SourceLine, Token, TokenKind,
 };
 use encoding_rs::{EUC_JP, SHIFT_JIS};
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,14 +17,50 @@ pub struct CopyCache {
 
 #[derive(Default)]
 struct CopyCacheInner {
-    resolved: std::collections::HashMap<String, Option<PathBuf>>,
-    normalized:
-        std::collections::HashMap<String, (SourceFormat, Vec<SourceLine>, Vec<EvidenceLine>)>,
+    resolved: HashMap<String, Option<PathBuf>>,
+    normalized: HashMap<(String, bool), Arc<CachedCopy>>,
+    canonical: HashMap<PathBuf, String>,
+    dirs: HashMap<PathBuf, Option<Arc<DirIndex>>>,
+}
+
+struct CachedCopy {
+    _format: SourceFormat,
+    lines: Arc<[SourceLine]>,
+    evidence_lines: Option<Arc<[EvidenceLine]>>,
+}
+
+struct DirIndex {
+    exact: HashSet<String>,
+    lowercase: HashMap<String, Vec<String>>,
 }
 
 impl CopyCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn canonical_key(&self, path: &Path) -> String {
+        if let Some(key) = self.inner.read().unwrap().canonical.get(path) {
+            return key.clone();
+        }
+        let mut inner = self.inner.write().unwrap();
+        inner
+            .canonical
+            .entry(path.to_path_buf())
+            .or_insert_with(|| canonical_key_uncached(path))
+            .clone()
+    }
+
+    fn dir_index(&self, dir: &Path) -> Option<Arc<DirIndex>> {
+        if let Some(index) = self.inner.read().unwrap().dirs.get(dir) {
+            return index.clone();
+        }
+        let mut inner = self.inner.write().unwrap();
+        inner
+            .dirs
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| build_dir_index(dir).map(Arc::new))
+            .clone()
     }
 }
 
@@ -33,7 +70,7 @@ pub fn expand_source(
     format_arg: &str,
 ) -> io::Result<ExpandedSource> {
     let cache = CopyCache::new();
-    expand_source_with_cache(input, extra_copy_paths, format_arg, &cache)
+    expand_source_with_options(input, extra_copy_paths, format_arg, &cache, true)
 }
 
 pub fn expand_source_with_cache(
@@ -42,23 +79,39 @@ pub fn expand_source_with_cache(
     format_arg: &str,
     copy_cache: &CopyCache,
 ) -> io::Result<ExpandedSource> {
+    expand_source_with_options(input, extra_copy_paths, format_arg, copy_cache, true)
+}
+
+pub fn expand_source_with_options(
+    input: &Path,
+    extra_copy_paths: &[PathBuf],
+    format_arg: &str,
+    copy_cache: &CopyCache,
+    include_evidence: bool,
+) -> io::Result<ExpandedSource> {
     let read_started = Instant::now();
     let bytes = fs::read(input)?;
     let read_us = read_started.elapsed().as_micros();
     let byte_len = bytes.len();
+    let encoding = detect_encoding(&bytes);
     let detected = match format_arg {
         "fixed" => SourceFormat::Fixed,
         "free" => SourceFormat::Free,
-        _ => detect_format(&bytes),
+        _ => detect_format_with_encoding(&bytes, encoding),
     };
     let input_name = input.to_string_lossy().to_string();
     let normalize_started = Instant::now();
-    let (lines, physical_lines, evidence_lines) = normalize_lines(&bytes, &input_name, detected);
+    let (lines, physical_lines, evidence_lines) =
+        normalize_lines(&bytes, &input_name, detected, encoding, include_evidence);
     let normalize_us = normalize_started.elapsed().as_micros();
-    let evidence_seen = evidence_lines
-        .iter()
-        .map(|line| (line.file.clone(), line.line))
-        .collect();
+    let evidence_seen = if include_evidence {
+        evidence_lines
+            .iter()
+            .map(|line| (line.file.clone(), line.line))
+            .collect()
+    } else {
+        HashSet::new()
+    };
 
     let mut state = ExpandState {
         extra_copy_paths,
@@ -68,6 +121,7 @@ pub fn expand_source_with_cache(
         stack: Vec::new(),
         evidence_lines,
         evidence_seen,
+        include_evidence,
     };
     let mut out = Vec::new();
     let copy_expand_started = Instant::now();
@@ -100,13 +154,14 @@ struct ExpandState<'a> {
     stack: Vec<String>,
     evidence_lines: Vec<EvidenceLine>,
     evidence_seen: HashSet<(String, usize)>,
+    include_evidence: bool,
 }
 
 impl<'a> ExpandState<'a> {
     fn resolve_copy_cached(&self, name: &str, parent_path: &Path) -> Option<PathBuf> {
         let parent_key = parent_path
             .parent()
-            .map(canonical_key)
+            .map(|parent| self.copy_cache.canonical_key(parent))
             .unwrap_or_else(|| String::from("."));
         let key = format!("{}|{}", parent_key, name.to_lowercase());
         if let Some(value) = self
@@ -120,7 +175,7 @@ impl<'a> ExpandState<'a> {
         {
             return value;
         }
-        let value = resolve_copy(name, parent_path, self.extra_copy_paths);
+        let value = resolve_copy(name, parent_path, self.extra_copy_paths, &self.copy_cache);
         self.copy_cache
             .inner
             .write()
@@ -133,35 +188,46 @@ impl<'a> ExpandState<'a> {
     fn normalized_copy_lines(
         &self,
         path: &Path,
-    ) -> io::Result<(SourceFormat, Vec<SourceLine>, Vec<EvidenceLine>)> {
-        let key = canonical_key(path);
+        include_evidence: bool,
+    ) -> io::Result<Arc<CachedCopy>> {
+        let key = self.copy_cache.canonical_key(path);
+        let cache_key = (key, include_evidence);
         if let Some(value) = self
             .copy_cache
             .inner
             .read()
             .unwrap()
             .normalized
-            .get(&key)
+            .get(&cache_key)
             .cloned()
         {
             return Ok(value);
         }
         let bytes = fs::read(path)?;
         let copy_name = path.to_string_lossy().to_string();
-        let format = detect_format(&bytes);
-        let (lines, _, evidence_lines) = normalize_lines(&bytes, &copy_name, format);
-        let value = (format, lines, evidence_lines);
+        let encoding = detect_encoding(&bytes);
+        let format = detect_format_with_encoding(&bytes, encoding);
+        let (lines, _, evidence_lines) =
+            normalize_lines(&bytes, &copy_name, format, encoding, include_evidence);
+        let value = Arc::new(CachedCopy {
+            _format: format,
+            lines: Arc::from(lines),
+            evidence_lines: include_evidence.then_some(Arc::from(evidence_lines)),
+        });
         self.copy_cache
             .inner
             .write()
             .unwrap()
             .normalized
-            .insert(key, value.clone());
+            .insert(cache_key, value.clone());
         Ok(value)
     }
 
-    fn add_evidence(&mut self, lines: &[EvidenceLine]) {
-        for line in lines {
+    fn add_evidence(&mut self, lines: &Arc<[EvidenceLine]>) {
+        if !self.include_evidence {
+            return;
+        }
+        for line in lines.iter() {
             if self.evidence_seen.insert((line.file.clone(), line.line)) {
                 self.evidence_lines.push(line.clone());
             }
@@ -186,7 +252,7 @@ impl<'a> ExpandState<'a> {
             return;
         }
 
-        let parent_key = canonical_key(parent_path);
+        let parent_key = self.copy_cache.canonical_key(parent_path);
         self.stack.push(parent_key);
         let mut i = 0;
         while i < lines.len() {
@@ -205,7 +271,7 @@ impl<'a> ExpandState<'a> {
                         let resolved = self.resolve_copy_cached(&copy.name, parent_path);
                         match resolved {
                             Some(copy_path) => {
-                                let key = canonical_key(&copy_path);
+                                let key = self.copy_cache.canonical_key(&copy_path);
                                 let cyclic = self.stack.iter().any(|p| p == &key);
                                 let template = copy_path
                                     .file_name()
@@ -222,7 +288,7 @@ impl<'a> ExpandState<'a> {
                                 };
                                 self.copies.push(CopyEvent {
                                     name: copy.name.clone(),
-                                    origin_file: line.file.clone(),
+                                    origin_file: line.file.as_ref().to_string(),
                                     line: origin_line,
                                     status: status.into(),
                                     resolved_path: Some(copy_path.to_string_lossy().to_string()),
@@ -231,37 +297,48 @@ impl<'a> ExpandState<'a> {
                                 if template {
                                     self.diagnostics.push(Diagnostic::warn(
                                         "template-copybook",
-                                        &line.file,
+                                        line.file.as_ref(),
                                         origin_line,
                                         Some(copy.name.clone()),
                                         format!("COPY {} resolved to build template {}; @ substitutions remain unknown", copy.name, copy_path.display()),
                                     ));
                                 }
                                 if !cyclic {
-                                    match self.normalized_copy_lines(&copy_path) {
-                                        Ok((_format, copy_lines, copy_evidence)) => {
-                                            self.add_evidence(&copy_evidence);
-                                            let mut expanded = Vec::new();
-                                            self.expand_lines(
-                                                &copy_lines,
-                                                &copy_path,
-                                                depth + 1,
-                                                &mut expanded,
-                                            );
-                                            if !copy.replacements.is_empty() {
-                                                for expanded_line in &mut expanded {
-                                                    for (old, new) in &copy.replacements {
-                                                        expanded_line.text =
-                                                            expanded_line.text.replace(old, new);
-                                                    }
-                                                }
+                                    match self
+                                        .normalized_copy_lines(&copy_path, self.include_evidence)
+                                    {
+                                        Ok(cached) => {
+                                            if let Some(copy_evidence) = &cached.evidence_lines {
+                                                self.add_evidence(copy_evidence);
                                             }
-                                            out.extend(expanded);
+                                            if copy.replacements.is_empty() {
+                                                self.expand_lines(
+                                                    cached.lines.as_ref(),
+                                                    &copy_path,
+                                                    depth + 1,
+                                                    out,
+                                                );
+                                            } else {
+                                                let mut expanded = Vec::new();
+                                                self.expand_lines(
+                                                    cached.lines.as_ref(),
+                                                    &copy_path,
+                                                    depth + 1,
+                                                    &mut expanded,
+                                                );
+                                                for expanded_line in &mut expanded {
+                                                    expanded_line.text = apply_replacements(
+                                                        &expanded_line.text,
+                                                        &copy.replacements,
+                                                    );
+                                                }
+                                                out.extend(expanded);
+                                            }
                                         }
                                         Err(err) => {
                                             self.diagnostics.push(Diagnostic::warn(
                                                 "copy-read-error",
-                                                &line.file,
+                                                line.file.as_ref(),
                                                 origin_line,
                                                 Some(copy.name.clone()),
                                                 format!(
@@ -276,7 +353,7 @@ impl<'a> ExpandState<'a> {
                             None => {
                                 self.copies.push(CopyEvent {
                                     name: copy.name.clone(),
-                                    origin_file: line.file.clone(),
+                                    origin_file: line.file.as_ref().to_string(),
                                     line: origin_line,
                                     status: "unresolved".into(),
                                     resolved_path: None,
@@ -284,7 +361,7 @@ impl<'a> ExpandState<'a> {
                                 });
                                 self.diagnostics.push(Diagnostic::warn(
                                     "unresolved-copy",
-                                    &line.file,
+                                    line.file.as_ref(),
                                     origin_line,
                                     Some(copy.name.clone()),
                                     format!("COPY {} could not be resolved", copy.name),
@@ -295,7 +372,7 @@ impl<'a> ExpandState<'a> {
                     None => {
                         self.diagnostics.push(Diagnostic::warn(
                             "copy-parse-error",
-                            &line.file,
+                            line.file.as_ref(),
                             origin_line,
                             None,
                             format!(
@@ -317,7 +394,13 @@ impl<'a> ExpandState<'a> {
 
 struct CopyStatement {
     name: String,
-    replacements: Vec<(String, String)>,
+    replacements: Vec<CopyReplacement>,
+}
+
+struct CopyReplacement {
+    old: String,
+    new: String,
+    identifier_boundary: bool,
 }
 
 fn starts_with_copy(text: &str) -> bool {
@@ -381,7 +464,7 @@ fn simple_words(input: &str) -> Vec<String> {
     out
 }
 
-fn parse_replacements(statement: &str) -> Vec<(String, String)> {
+fn parse_replacements(statement: &str) -> Vec<CopyReplacement> {
     let upper = statement.to_uppercase();
     let Some(pos) = upper.find("REPLACING") else {
         return Vec::new();
@@ -391,7 +474,17 @@ fn parse_replacements(statement: &str) -> Vec<(String, String)> {
     if pairs.is_empty() {
         pairs = parse_delimited_pairs(text, "==");
     }
-    pairs
+    if !pairs.is_empty() {
+        return pairs
+            .into_iter()
+            .map(|(old, new)| CopyReplacement {
+                old,
+                new,
+                identifier_boundary: false,
+            })
+            .collect();
+    }
+    parse_undelimited_pairs(text)
 }
 
 fn parse_delimited_pairs(text: &str, delim: &str) -> Vec<(String, String)> {
@@ -425,7 +518,166 @@ fn parse_delimited_pairs(text: &str, delim: &str) -> Vec<(String, String)> {
     pairs
 }
 
-fn resolve_copy(name: &str, parent_path: &Path, extra: &[PathBuf]) -> Option<PathBuf> {
+struct ReplacementWord {
+    text: String,
+    quoted: bool,
+}
+
+fn replacement_words(input: &str) -> Vec<ReplacementWord> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            out.push(ReplacementWord {
+                text: input[start..i].to_string(),
+                quoted: true,
+            });
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push(ReplacementWord {
+                text: input[start..i].to_string(),
+                quoted: false,
+            });
+        }
+    }
+    out
+}
+
+fn parse_undelimited_pairs(text: &str) -> Vec<CopyReplacement> {
+    let mut words = replacement_words(text);
+    for word in &mut words {
+        while word.text.ends_with('.') || word.text.ends_with(',') {
+            word.text.pop();
+        }
+    }
+    words.retain(|word| !word.text.is_empty());
+    if words.len() % 3 != 0 {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    while i + 2 < words.len() {
+        if !words[i + 1].text.eq_ignore_ascii_case("BY") {
+            return Vec::new();
+        }
+        let old = &words[i];
+        let new = &words[i + 2];
+        if old.text.is_empty() || new.text.is_empty() {
+            return Vec::new();
+        }
+        pairs.push(CopyReplacement {
+            identifier_boundary: !old.quoted && is_cobol_identifier(&old.text),
+            old: old.text.clone(),
+            new: new.text.clone(),
+        });
+        i += 3;
+    }
+    pairs
+}
+
+fn is_cobol_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn apply_replacements(text: &Arc<str>, replacements: &[CopyReplacement]) -> Arc<str> {
+    let mut replaced: Option<String> = None;
+    for replacement in replacements {
+        let input = replaced.as_deref().unwrap_or(text.as_ref());
+        let next = if replacement.identifier_boundary {
+            replace_identifier_outside_literals(input, &replacement.old, &replacement.new)
+        } else if input.contains(&replacement.old) {
+            Some(input.replace(&replacement.old, &replacement.new))
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            replaced = Some(next);
+        }
+    }
+    replaced.map(Arc::from).unwrap_or_else(|| text.clone())
+}
+
+fn replace_identifier_outside_literals(text: &str, old: &str, new: &str) -> Option<String> {
+    if old.is_empty() || old.len() > text.len() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let old = old.as_bytes();
+    let mut out = Vec::with_capacity(text.len());
+    let mut pos = 0usize;
+    let mut quote = None;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if let Some(active_quote) = quote {
+            out.push(byte);
+            pos += 1;
+            if byte == active_quote {
+                if pos < bytes.len() && bytes[pos] == active_quote {
+                    out.push(bytes[pos]);
+                    pos += 1;
+                } else {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            out.push(byte);
+            pos += 1;
+            continue;
+        }
+        if pos + old.len() <= bytes.len()
+            && bytes[pos..pos + old.len()].eq_ignore_ascii_case(old)
+            && pos
+                .checked_sub(1)
+                .is_none_or(|before| !is_identifier_byte(bytes[before]))
+            && (pos + old.len() == bytes.len() || !is_identifier_byte(bytes[pos + old.len()]))
+        {
+            out.extend_from_slice(new.as_bytes());
+            pos += old.len();
+            changed = true;
+        } else {
+            out.push(byte);
+            pos += 1;
+        }
+    }
+    changed.then(|| String::from_utf8(out).expect("identifier replacement preserves UTF-8"))
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+fn resolve_copy(
+    name: &str,
+    parent_path: &Path,
+    extra: &[PathBuf],
+    copy_cache: &CopyCache,
+) -> Option<PathBuf> {
     let raw = Path::new(name);
     if raw.is_absolute() && raw.is_file() {
         return Some(raw.to_path_buf());
@@ -445,20 +697,45 @@ fn resolve_copy(name: &str, parent_path: &Path, extra: &[PathBuf]) -> Option<Pat
     let mut seen = HashSet::new();
     for dir in dirs {
         let key = dir.to_string_lossy().to_string();
-        if !seen.insert(key) || !dir.is_dir() {
+        if !seen.insert(key) {
             continue;
         }
-        if let Some(found) = find_in_dir(&dir, name) {
+        let Some(index) = copy_cache.dir_index(&dir) else {
+            continue;
+        };
+        if let Some(found) = find_in_index(&dir, &index, name) {
             return Some(found);
         }
     }
     None
 }
 
-fn find_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
-    let direct = dir.join(name);
-    if direct.is_file() {
-        return Some(direct);
+fn build_dir_index(dir: &Path) -> Option<DirIndex> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let mut exact = HashSet::new();
+    let mut lowercase: HashMap<String, Vec<String>> = HashMap::new();
+    for name in names {
+        lowercase
+            .entry(name.to_lowercase())
+            .or_default()
+            .push(name.clone());
+        exact.insert(name);
+    }
+    Some(DirIndex { exact, lowercase })
+}
+
+fn find_in_index(dir: &Path, index: &DirIndex, name: &str) -> Option<PathBuf> {
+    if index.exact.contains(name) {
+        return Some(dir.join(name));
     }
 
     let mut candidates = vec![name.to_string()];
@@ -484,25 +761,20 @@ fn find_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     }
 
     for candidate in &candidates {
-        let path = dir.join(candidate);
-        if path.is_file() {
-            return Some(path);
+        if index.exact.contains(candidate) {
+            return Some(dir.join(candidate));
         }
     }
 
     let wanted = name.to_lowercase();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            if file_name.to_lowercase() == wanted && entry.path().is_file() {
-                return Some(entry.path());
-            }
-        }
-    }
-    None
+    index
+        .lowercase
+        .get(&wanted)
+        .and_then(|names| names.first())
+        .map(|file_name| dir.join(file_name))
 }
 
-fn canonical_key(path: &Path) -> String {
+fn canonical_key_uncached(path: &Path) -> String {
     path.canonicalize()
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
@@ -574,16 +846,20 @@ fn replacement_count(text: &str) -> usize {
     text.chars().filter(|ch| *ch == '\u{fffd}').count()
 }
 
-fn decode_source_bytes(bytes: &[u8], encoding: SourceEncoding) -> String {
+fn decode_source_bytes<'a>(bytes: &'a [u8], encoding: SourceEncoding) -> Cow<'a, str> {
     match encoding {
-        SourceEncoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
-        SourceEncoding::EucJp => EUC_JP.decode(bytes).0.into_owned(),
-        SourceEncoding::ShiftJis => SHIFT_JIS.decode(bytes).0.into_owned(),
+        SourceEncoding::Utf8 => String::from_utf8_lossy(bytes),
+        SourceEncoding::EucJp => EUC_JP.decode(bytes).0,
+        SourceEncoding::ShiftJis => SHIFT_JIS.decode(bytes).0,
     }
 }
 
+#[allow(dead_code)]
 fn detect_format(bytes: &[u8]) -> SourceFormat {
-    let encoding = detect_encoding(bytes);
+    detect_format_with_encoding(bytes, detect_encoding(bytes))
+}
+
+fn detect_format_with_encoding(bytes: &[u8], encoding: SourceEncoding) -> SourceFormat {
     let mut fixed_votes = 0usize;
     let mut free_votes = 0usize;
     for raw in bytes.split(|b| *b == b'\n').take(250) {
@@ -604,17 +880,21 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
             }
         }
         let leading = line.iter().take_while(|b| **b == b' ').count();
-        let upper = decode_source_bytes(line, encoding).to_uppercase();
-        let trimmed = upper.trim_start();
-        if trimmed.starts_with("*>") {
+        if line[leading..].starts_with(b"*>") {
             free_votes += 2;
         }
-        if leading < 6
-            && (trimmed.starts_with("IDENTIFICATION DIVISION")
+        if leading < 6 {
+            let upper = decode_source_bytes(line, encoding).to_uppercase();
+            let trimmed = upper.trim_start();
+            if trimmed.starts_with("*>") && !line[leading..].starts_with(b"*>") {
+                free_votes += 2;
+            }
+            if trimmed.starts_with("IDENTIFICATION DIVISION")
                 || trimmed.starts_with("PROCEDURE DIVISION")
-                || trimmed.starts_with("DATA DIVISION"))
-        {
-            free_votes += 3;
+                || trimmed.starts_with("DATA DIVISION")
+            {
+                free_votes += 3;
+            }
         }
     }
     if fixed_votes >= free_votes {
@@ -625,12 +905,22 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
 }
 
 fn evidence_text(raw: &[u8], format: SourceFormat, encoding: SourceEncoding) -> String {
-    let decoded = decode_source_bytes(raw, encoding);
-    let columns: String = match format {
-        SourceFormat::Fixed => decoded.chars().skip(6).take(66).collect(),
-        SourceFormat::Free => decoded,
+    let decoded = match format {
+        SourceFormat::Fixed => {
+            if raw.len() <= 7 || matches!(raw[6], b'*' | b'/' | b'D' | b'd') {
+                return String::new();
+            }
+            decode_source_bytes(&raw[7..raw.len().min(72)], encoding)
+        }
+        SourceFormat::Free => {
+            let decoded = decode_source_bytes(raw, encoding);
+            if decoded.trim_start().starts_with("*>") {
+                return String::new();
+            }
+            decoded
+        }
     };
-    let collapsed = columns.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(160).collect()
 }
 
@@ -638,8 +928,10 @@ fn normalize_lines(
     bytes: &[u8],
     file: &str,
     format: SourceFormat,
+    encoding: SourceEncoding,
+    include_evidence: bool,
 ) -> (Vec<SourceLine>, usize, Vec<EvidenceLine>) {
-    let encoding = detect_encoding(bytes);
+    let file_arc: Arc<str> = Arc::from(file);
     let mut lines: Vec<SourceLine> = Vec::new();
     let mut evidence_lines: Vec<EvidenceLine> = Vec::new();
     let mut physical = 0usize;
@@ -649,13 +941,15 @@ fn normalize_lines(
         if raw.ends_with(b"\r") {
             raw = &raw[..raw.len() - 1];
         }
-        let evidence = evidence_text(raw, format, encoding);
-        if !evidence.is_empty() {
-            evidence_lines.push(EvidenceLine {
-                file: file.to_string(),
-                line: physical,
-                text: evidence,
-            });
+        if include_evidence {
+            let evidence = evidence_text(raw, format, encoding);
+            if !evidence.is_empty() {
+                evidence_lines.push(EvidenceLine {
+                    file: file.to_string(),
+                    line: physical,
+                    text: evidence,
+                });
+            }
         }
         let (content, indicator, base_col) = match format {
             SourceFormat::Fixed => {
@@ -676,7 +970,7 @@ fn normalize_lines(
         if format == SourceFormat::Free && lossy.trim_start().starts_with("*>") {
             continue;
         }
-        let text = lossy.trim_end().to_string();
+        let text = lossy.trim_end();
         if text.trim().is_empty() {
             continue;
         }
@@ -684,13 +978,15 @@ fn normalize_lines(
         if indicator == b'-' && !lines.is_empty() {
             let continuation = text.trim_start();
             if let Some(previous) = lines.last_mut() {
-                previous.text.push_str(continuation);
+                let mut merged = previous.text.as_ref().to_string();
+                merged.push_str(continuation);
+                previous.text = Arc::from(merged);
             }
         } else {
             lines.push(SourceLine {
-                file: file.to_string(),
+                file: file_arc.clone(),
                 line: physical,
-                text,
+                text: Arc::from(text),
                 base_col,
             });
         }
@@ -704,7 +1000,7 @@ fn normalize_lines(
 pub fn tokenize(lines: &[SourceLine]) -> Vec<Token> {
     let mut tokens = Vec::new();
     for (line_index, line) in lines.iter().enumerate() {
-        let text = line.text.as_str();
+        let text = line.text.as_ref();
         let mut pos = 0usize;
         let mut first = true;
         while pos < text.len() {

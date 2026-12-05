@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceFormat {
@@ -17,9 +18,9 @@ impl SourceFormat {
 
 #[derive(Debug, Clone)]
 pub struct SourceLine {
-    pub file: String,
+    pub file: Arc<str>,
     pub line: usize,
-    pub text: String,
+    pub text: Arc<str>,
     pub base_col: usize,
 }
 
@@ -63,7 +64,7 @@ pub enum TokenKind {
 pub struct Token {
     pub text: String,
     pub kind: TokenKind,
-    pub file: String,
+    pub file: Arc<str>,
     pub line: usize,
     pub line_index: usize,
     pub col: usize,

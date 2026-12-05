@@ -128,11 +128,12 @@ fn process_one(
         error: Some(error),
     };
 
-    let expanded = match source::expand_source_with_cache(
+    let expanded = match source::expand_source_with_options(
         path,
         options.copy_paths,
         options.source_format,
         copy_cache,
+        false,
     ) {
         Ok(expanded) => expanded,
         Err(err) => return fail(err.to_string()),
