@@ -1,0 +1,918 @@
+use crate::model::{
+    DataItem, Diagnostic, ExpandedSource, ExternalCall, Flow, ProcKind, ProcNode, ProcRef, Program,
+    RefKind, SourceFormat, Token, TokenKind,
+};
+use crate::source;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+
+pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
+    let tokens = source::tokenize(&expanded.lines);
+    let mut diagnostics = expanded.diagnostics.clone();
+
+    let id_pos = find_division(&tokens, "IDENTIFICATION");
+    let data_pos = find_division(&tokens, "DATA");
+    let proc_pos = find_division(&tokens, "PROCEDURE");
+    let program_id = id_pos
+        .and_then(|pos| find_program_id(&tokens, pos))
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+
+    let mut by_line = vec![Vec::new(); expanded.lines.len()];
+    for (index, token) in tokens.iter().enumerate() {
+        by_line[token.line_index].push(index);
+    }
+
+    let data_items = parse_data_items(&expanded.lines, &tokens, &by_line, data_pos, proc_pos);
+
+    let mut procedures = if let Some(proc_pos) = proc_pos {
+        parse_procedures(&tokens, proc_pos, expanded.source_format, &mut diagnostics)
+    } else {
+        diagnostics.push(Diagnostic::warn(
+            "missing-procedure-division",
+            &input_path.to_string_lossy(),
+            0,
+            None,
+            "no PROCEDURE DIVISION found".to_string(),
+        ));
+        Vec::new()
+    };
+
+    compute_reachability(&mut procedures, &mut diagnostics);
+
+    Program {
+        program_id,
+        path: input_path,
+        source_format: expanded.source_format,
+        physical_lines: expanded.physical_lines,
+        expanded_lines: expanded.lines.len(),
+        bytes: expanded.bytes,
+        copies: expanded.copies,
+        data_items,
+        procedures,
+        diagnostics,
+        elapsed_us: 0,
+    }
+}
+
+fn find_division(tokens: &[Token], name: &str) -> Option<usize> {
+    tokens
+        .windows(2)
+        .position(|pair| pair[0].text == name && pair[1].text == "DIVISION")
+}
+
+fn find_program_id(tokens: &[Token], id_pos: usize) -> Option<String> {
+    for i in id_pos..tokens.len().min(id_pos + 80) {
+        if tokens[i].text == "PROGRAM-ID" {
+            let mut j = i + 1;
+            while j < tokens.len() && tokens[j].text == "." {
+                j += 1;
+            }
+            if j < tokens.len() && matches!(tokens[j].kind, TokenKind::Word | TokenKind::Number) {
+                return Some(tokens[j].text.clone());
+            }
+        }
+    }
+    None
+}
+
+fn parse_data_items(
+    lines: &[crate::model::SourceLine],
+    tokens: &[Token],
+    by_line: &[Vec<usize>],
+    data_pos: Option<usize>,
+    proc_pos: Option<usize>,
+) -> Vec<DataItem> {
+    let Some(data_pos) = data_pos else {
+        return Vec::new();
+    };
+    let start_line = tokens[data_pos].line_index;
+    let end_line = proc_pos
+        .map(|pos| tokens[pos].line_index)
+        .unwrap_or(lines.len());
+    let mut out = Vec::new();
+    let mut stack: Vec<(u8, String)> = Vec::new();
+
+    for line_index in (start_line + 1)..end_line.min(lines.len()) {
+        let indices = &by_line[line_index];
+        if indices.len() < 2 {
+            continue;
+        }
+        let level_token = &tokens[indices[0]];
+        if level_token.kind != TokenKind::Number || !level_token.first_in_line {
+            continue;
+        }
+        let Ok(level_num) = level_token.text.parse::<u8>() else {
+            continue;
+        };
+        if !(1..=49).contains(&level_num) && ![66, 77, 78, 88].contains(&level_num) {
+            continue;
+        }
+        let name_token = &tokens[indices[1]];
+        if !matches!(name_token.kind, TokenKind::Word | TokenKind::Number) {
+            continue;
+        }
+        if matches!(
+            name_token.text.as_str(),
+            "REDEFINES" | "PIC" | "PICTURE" | "VALUE"
+        ) {
+            continue;
+        }
+
+        while stack
+            .last()
+            .is_some_and(|(parent_level, _)| *parent_level >= level_num)
+        {
+            stack.pop();
+        }
+        let parent = stack.last().map(|(_, name)| name.clone());
+        let name = if name_token.text == "FILLER" {
+            format!("FILLER@{}", name_token.line)
+        } else {
+            name_token.text.clone()
+        };
+
+        let mut pic = None;
+        for pos in 2..indices.len() {
+            let token = &tokens[indices[pos]];
+            if token.text == "PIC" || token.text == "PICTURE" {
+                let mut parts = Vec::new();
+                for next in indices.iter().skip(pos + 1) {
+                    if tokens[*next].text == "." {
+                        break;
+                    }
+                    parts.push(tokens[*next].text.clone());
+                }
+                if !parts.is_empty() {
+                    pic = Some(parts.join(""));
+                }
+                break;
+            }
+        }
+
+        out.push(DataItem {
+            name: name.clone(),
+            level: level_num,
+            file: name_token.file.clone(),
+            line: name_token.line,
+            parent,
+            pic,
+        });
+        if level_num != 88 {
+            stack.push((level_num, name));
+        }
+    }
+    out
+}
+
+fn parse_procedures(
+    tokens: &[Token],
+    proc_pos: usize,
+    format: SourceFormat,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ProcNode> {
+    let mut nodes = Vec::new();
+    let mut current_section: Option<String> = None;
+
+    for i in proc_pos..tokens.len() {
+        let token = &tokens[i];
+        if !token.first_in_line || !is_name_token(token) {
+            continue;
+        }
+        if format == SourceFormat::Fixed && token.col > 11 {
+            continue;
+        }
+        if matches!(token.text.as_str(), "PROCEDURE" | "DECLARATIVES" | "END")
+            || is_verb(&token.text)
+        {
+            continue;
+        }
+        if i + 1 >= tokens.len() {
+            continue;
+        }
+
+        let kind = if tokens[i + 1].text == "SECTION" {
+            Some(ProcKind::Section)
+        } else if tokens[i + 1].text == "." {
+            Some(ProcKind::Paragraph)
+        } else {
+            None
+        };
+        let Some(kind) = kind else { continue };
+        if kind == ProcKind::Section && i + 2 < tokens.len() && tokens[i + 2].text != "." {
+            continue;
+        }
+
+        let name = token.text.clone();
+        if kind == ProcKind::Section {
+            current_section = Some(name.clone());
+        }
+        if has_confusable_numeric_prefix(&name) {
+            diagnostics.push(Diagnostic::warn(
+                "confusable-procedure-name",
+                &token.file,
+                token.line,
+                Some(name.clone()),
+                format!("procedure name {name} has a numeric prefix containing letters that are easy to confuse with digits"),
+            ));
+        }
+        nodes.push(ProcNode {
+            name,
+            kind,
+            file: token.file.clone(),
+            line: token.line,
+            order: 0,
+            start_token: i,
+            section: if kind == ProcKind::Paragraph {
+                current_section.clone()
+            } else {
+                None
+            },
+            refs: Vec::new(),
+            calls: Vec::new(),
+            flows: Vec::new(),
+            terminal: None,
+            unconditional_goto: false,
+            reach: 0,
+        });
+    }
+
+    for (order, node) in nodes.iter_mut().enumerate() {
+        node.order = order;
+    }
+    scan_procedure_statements(tokens, proc_pos, &mut nodes, diagnostics);
+    nodes
+}
+
+fn scan_procedure_statements(
+    tokens: &[Token],
+    proc_pos: usize,
+    nodes: &mut [ProcNode],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut starts = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        starts.insert(node.start_token, index);
+    }
+
+    let mut current: Option<usize> = None;
+    let mut conditional_depth = 0i32;
+    let mut reported_exec_sql = HashSet::new();
+
+    for i in proc_pos..tokens.len() {
+        if let Some(index) = starts.get(&i) {
+            current = Some(*index);
+            conditional_depth = 0;
+        }
+
+        let upper = tokens[i].text.as_str();
+        let is_word = tokens[i].kind == TokenKind::Word;
+        if is_word && upper == "IF" {
+            conditional_depth += 1;
+        } else if is_word && upper == "EVALUATE" {
+            conditional_depth += 1;
+        } else if is_word && (upper == "END-IF" || upper == "END-EVALUATE") {
+            conditional_depth = (conditional_depth - 1).max(0);
+        }
+
+        let Some(node_index) = current else {
+            if tokens[i].kind == TokenKind::Punct && tokens[i].text == "." {
+                conditional_depth = 0;
+            }
+            continue;
+        };
+
+        if is_word {
+            match upper {
+                "PERFORM" => {
+                    let exit_perform = i > 0 && tokens[i - 1].text == "EXIT";
+                    if !exit_perform {
+                        if let Some((target, qualifier, thru)) = parse_perform_target(tokens, i) {
+                            nodes[node_index].refs.push(ProcRef {
+                                kind: if thru.is_some() {
+                                    RefKind::PerformThru
+                                } else {
+                                    RefKind::Perform
+                                },
+                                target,
+                                qualifier,
+                                thru_target: thru,
+                                file: tokens[i].file.clone(),
+                                line: tokens[i].line,
+                            });
+                        }
+                    }
+                }
+                "GO" => {
+                    if let Some((target, qualifier)) = parse_goto_target(tokens, i) {
+                        nodes[node_index].refs.push(ProcRef {
+                            kind: RefKind::Goto,
+                            target,
+                            qualifier,
+                            thru_target: None,
+                            file: tokens[i].file.clone(),
+                            line: tokens[i].line,
+                        });
+                        if conditional_depth == 0 {
+                            nodes[node_index].unconditional_goto = true;
+                        }
+                    }
+                }
+                "CALL" => {
+                    if let Some(target) = parse_call_target(tokens, i) {
+                        nodes[node_index].calls.push(ExternalCall {
+                            target,
+                            file: tokens[i].file.clone(),
+                            line: tokens[i].line,
+                        });
+                    }
+                }
+                "MOVE" => {
+                    if let Some(flow) = parse_move(tokens, i) {
+                        nodes[node_index].flows.push(flow);
+                    }
+                }
+                "INITIALIZE" => {
+                    if let Some(flow) = parse_initialize(tokens, i) {
+                        nodes[node_index].flows.push(flow);
+                    }
+                }
+                "READ" => {
+                    if let Some(target) = adjacent_name(tokens, i + 1) {
+                        nodes[node_index].flows.push(Flow {
+                            op: "READ".into(),
+                            reads: vec![format!("file:{target}")],
+                            writes: Vec::new(),
+                            file: tokens[i].file.clone(),
+                            line: tokens[i].line,
+                        });
+                    }
+                }
+                "WRITE" | "REWRITE" => {
+                    if let Some(target) = adjacent_name(tokens, i + 1) {
+                        nodes[node_index].flows.push(Flow {
+                            op: upper.to_string(),
+                            reads: vec![target],
+                            writes: vec!["external-file".into()],
+                            file: tokens[i].file.clone(),
+                            line: tokens[i].line,
+                        });
+                    }
+                }
+                "ALTER" => {
+                    diagnostics.push(Diagnostic::warn(
+                    "alter-present",
+                    &tokens[i].file,
+                    tokens[i].line,
+                    None,
+                    "ALTER present; deterministic reachability is conservative around altered GO TO".into(),
+                ));
+                }
+                "EXEC" => {
+                    if i + 1 < tokens.len()
+                        && tokens[i + 1].text == "SQL"
+                        && reported_exec_sql.insert(node_index)
+                    {
+                        diagnostics.push(Diagnostic::warn(
+                            "exec-sql-opaque",
+                            &tokens[i].file,
+                            tokens[i].line,
+                            None,
+                            "EXEC SQL block treated as opaque in v0".into(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+
+            if conditional_depth == 0 {
+                if upper == "EXIT" && next_upper(tokens, i) == Some("PROGRAM") {
+                    nodes[node_index].terminal = Some("exit-program".into());
+                } else if upper == "STOP" && next_upper(tokens, i) == Some("RUN") {
+                    nodes[node_index].terminal = Some("stop-run".into());
+                } else if upper == "GOBACK" {
+                    nodes[node_index].terminal = Some("goback".into());
+                }
+            }
+        }
+
+        if tokens[i].kind == TokenKind::Punct && tokens[i].text == "." {
+            conditional_depth = 0;
+        }
+    }
+}
+
+fn parse_perform_target(
+    tokens: &[Token],
+    i: usize,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let j = i + 1;
+    if j >= tokens.len() || !is_name_token(&tokens[j]) {
+        return None;
+    }
+    if matches!(
+        tokens[j].text.as_str(),
+        "WITH" | "VARYING" | "UNTIL" | "TIMES"
+    ) {
+        return None;
+    }
+    if tokens[j].kind == TokenKind::Number && next_upper(tokens, j) == Some("TIMES") {
+        return None;
+    }
+    let target = tokens[j].text.clone();
+    let (qualifier, scan_start) = parse_qualifier(tokens, j + 1);
+    let mut thru = None;
+    for k in scan_start..tokens.len().min(scan_start + 4) {
+        if tokens[k].text == "THRU" || tokens[k].text == "THROUGH" {
+            if k + 1 < tokens.len() && is_name_token(&tokens[k + 1]) {
+                thru = Some(tokens[k + 1].text.clone());
+            }
+            break;
+        }
+        if tokens[k].text == "." || is_verb(&tokens[k].text) {
+            break;
+        }
+    }
+    Some((target, qualifier, thru))
+}
+
+fn parse_goto_target(tokens: &[Token], i: usize) -> Option<(String, Option<String>)> {
+    let mut j = i + 1;
+    if j < tokens.len() && tokens[j].text == "TO" {
+        j += 1;
+    }
+    let target = adjacent_name(tokens, j)?;
+    let (qualifier, _) = parse_qualifier(tokens, j + 1);
+    Some((target, qualifier))
+}
+
+fn parse_qualifier(tokens: &[Token], index: usize) -> (Option<String>, usize) {
+    if index + 1 < tokens.len()
+        && matches!(tokens[index].text.as_str(), "IN" | "OF")
+        && is_name_token(&tokens[index + 1])
+    {
+        (Some(tokens[index + 1].text.clone()), index + 2)
+    } else {
+        (None, index)
+    }
+}
+
+fn parse_call_target(tokens: &[Token], i: usize) -> Option<String> {
+    let j = i + 1;
+    if j >= tokens.len() {
+        return None;
+    }
+    match tokens[j].kind {
+        TokenKind::StringLit => Some(tokens[j].text.to_uppercase()),
+        TokenKind::Word | TokenKind::Number => Some(format!("variable:{}", tokens[j].text)),
+        TokenKind::Punct => None,
+    }
+}
+
+fn adjacent_name(tokens: &[Token], j: usize) -> Option<String> {
+    if j < tokens.len() && is_name_token(&tokens[j]) {
+        Some(tokens[j].text.clone())
+    } else {
+        None
+    }
+}
+
+fn parse_move(tokens: &[Token], i: usize) -> Option<Flow> {
+    let j = i + 1;
+    if j >= tokens.len() || tokens[j].text == "." {
+        return None;
+    }
+    let source = operand_name(&tokens[j]);
+    let mut found_to = false;
+    let mut scan = j + 1;
+    while scan < tokens.len() && scan < i + 80 {
+        let token = &tokens[scan];
+        if token.text == "TO" {
+            found_to = true;
+            break;
+        }
+        if token.text == "." || (scan != j + 1 && is_verb(&token.text)) {
+            return None;
+        }
+        scan += 1;
+    }
+    if !found_to {
+        return None;
+    }
+
+    let mut writes = Vec::new();
+    scan += 1;
+    while scan < tokens.len() && scan < i + 100 {
+        let token = &tokens[scan];
+        if token.text == "." || token.text == "END-MOVE" || is_verb(&token.text) {
+            break;
+        }
+        if token.text == "(" {
+            let mut depth = 1;
+            scan += 1;
+            while scan < tokens.len() && depth > 0 {
+                if tokens[scan].text == "(" {
+                    depth += 1;
+                } else if tokens[scan].text == ")" {
+                    depth -= 1;
+                }
+                scan += 1;
+            }
+            continue;
+        }
+        if matches!(token.kind, TokenKind::Word | TokenKind::Number)
+            && !matches!(token.text.as_str(), "OF" | "IN" | ",")
+        {
+            writes.push(token.text.clone());
+        }
+        scan += 1;
+    }
+    if writes.is_empty() {
+        return None;
+    }
+    Some(Flow {
+        op: "MOVE".into(),
+        reads: vec![source],
+        writes,
+        file: tokens[i].file.clone(),
+        line: tokens[i].line,
+    })
+}
+
+fn parse_initialize(tokens: &[Token], i: usize) -> Option<Flow> {
+    let mut writes = Vec::new();
+    let mut scan = i + 1;
+    while scan < tokens.len() && scan < i + 40 {
+        let token = &tokens[scan];
+        if token.text == "." || is_verb(&token.text) {
+            break;
+        }
+        if matches!(token.kind, TokenKind::Word | TokenKind::Number)
+            && !matches!(
+                token.text.as_str(),
+                "REPLACING" | "ALPHABETIC" | "ALPHANUMERIC" | "NUMERIC" | "DATA"
+            )
+        {
+            writes.push(token.text.clone());
+        }
+        scan += 1;
+    }
+    if writes.is_empty() {
+        None
+    } else {
+        Some(Flow {
+            op: "INITIALIZE".into(),
+            reads: Vec::new(),
+            writes,
+            file: tokens[i].file.clone(),
+            line: tokens[i].line,
+        })
+    }
+}
+
+fn operand_name(token: &Token) -> String {
+    match token.kind {
+        TokenKind::StringLit => format!("literal:{}", token.text),
+        TokenKind::Number => format!("literal:{}", token.text),
+        TokenKind::Word => {
+            if is_figurative_constant(&token.text) {
+                format!("constant:{}", token.text)
+            } else {
+                token.text.clone()
+            }
+        }
+        TokenKind::Punct => token.text.clone(),
+    }
+}
+
+fn is_figurative_constant(value: &str) -> bool {
+    matches!(
+        value,
+        "SPACE"
+            | "SPACES"
+            | "ZERO"
+            | "ZEROS"
+            | "ZEROES"
+            | "HIGH-VALUE"
+            | "HIGH-VALUES"
+            | "LOW-VALUE"
+            | "LOW-VALUES"
+            | "QUOTE"
+            | "QUOTES"
+    )
+}
+
+fn is_name_token(token: &Token) -> bool {
+    matches!(token.kind, TokenKind::Word | TokenKind::Number)
+}
+
+fn next_upper(tokens: &[Token], i: usize) -> Option<&str> {
+    tokens.get(i + 1).map(|token| token.text.as_str())
+}
+
+fn is_verb(value: &str) -> bool {
+    matches!(
+        value,
+        "ACCEPT"
+            | "ADD"
+            | "ALTER"
+            | "CALL"
+            | "CANCEL"
+            | "CLOSE"
+            | "COMPUTE"
+            | "CONTINUE"
+            | "DELETE"
+            | "DISPLAY"
+            | "DIVIDE"
+            | "ELSE"
+            | "END-ACCEPT"
+            | "END-ADD"
+            | "END-CALL"
+            | "END-COMPUTE"
+            | "END-DELETE"
+            | "END-DIVIDE"
+            | "END-EVALUATE"
+            | "END-IF"
+            | "END-MOVE"
+            | "END-MULTIPLY"
+            | "END-PERFORM"
+            | "END-READ"
+            | "END-RETURN"
+            | "END-REWRITE"
+            | "END-SEARCH"
+            | "END-START"
+            | "END-STRING"
+            | "END-SUBTRACT"
+            | "END-UNSTRING"
+            | "END-WRITE"
+            | "EVALUATE"
+            | "EXIT"
+            | "GOBACK"
+            | "GO"
+            | "IF"
+            | "INITIALIZE"
+            | "INITIATE"
+            | "INSPECT"
+            | "MERGE"
+            | "MOVE"
+            | "MULTIPLY"
+            | "OPEN"
+            | "PERFORM"
+            | "READ"
+            | "RELEASE"
+            | "RETURN"
+            | "REWRITE"
+            | "SEARCH"
+            | "SET"
+            | "SORT"
+            | "START"
+            | "STOP"
+            | "STRING"
+            | "SUBTRACT"
+            | "UNSTRING"
+            | "WHEN"
+            | "WRITE"
+    )
+}
+
+fn has_confusable_numeric_prefix(name: &str) -> bool {
+    let prefix = name.split('-').next().unwrap_or(name);
+    prefix.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && prefix
+            .chars()
+            .any(|c| matches!(c, 'O' | 'o' | 'I' | 'i' | 'L' | 'l'))
+}
+
+fn compute_reachability(nodes: &mut [ProcNode], diagnostics: &mut Vec<Diagnostic>) {
+    if nodes.is_empty() {
+        return;
+    }
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        by_name.entry(node.name.clone()).or_default().push(index);
+    }
+    for (name, indexes) in &by_name {
+        if indexes.len() > 1 {
+            let first = &nodes[indexes[0]];
+            let mut diagnostic = Diagnostic::warn(
+                "duplicate-procedure-name",
+                &first.file,
+                first.line,
+                Some(name.clone()),
+                format!(
+                    "procedure name {name} occurs {} times; local and qualified references are resolved before ambiguity is reported",
+                    indexes.len()
+                ),
+            );
+            diagnostic.severity = "info".into();
+            diagnostics.push(diagnostic);
+        }
+    }
+
+    let mut queue = VecDeque::new();
+    mark(0, 1, nodes, &mut queue);
+    while let Some((index, mode)) = queue.pop_front() {
+        if mode == 1
+            && nodes[index].terminal.is_none()
+            && !nodes[index].unconditional_goto
+            && index + 1 < nodes.len()
+        {
+            mark(index + 1, 1, nodes, &mut queue);
+        }
+
+        let refs = nodes[index].refs.clone();
+        for reference in refs {
+            match reference.kind {
+                RefKind::Goto => {
+                    let (target, ambiguous) = resolve_node(
+                        &by_name,
+                        nodes,
+                        &reference.target,
+                        index,
+                        reference.qualifier.as_deref(),
+                    );
+                    if ambiguous {
+                        diagnostics.push(ambiguous_ref(&reference));
+                    }
+                    if let Some(target) = target {
+                        let target_mode = if mode == 2 && same_section_scope(nodes, index, target) {
+                            2
+                        } else {
+                            1
+                        };
+                        mark(target, target_mode, nodes, &mut queue);
+                    } else {
+                        diagnostics.push(unresolved_ref("unresolved-goto", &reference));
+                    }
+                }
+                RefKind::Perform => {
+                    let (target, ambiguous) = resolve_node(
+                        &by_name,
+                        nodes,
+                        &reference.target,
+                        index,
+                        reference.qualifier.as_deref(),
+                    );
+                    if ambiguous {
+                        diagnostics.push(ambiguous_ref(&reference));
+                    }
+                    if let Some(target) = target {
+                        if nodes[target].kind == ProcKind::Section {
+                            let end = section_end(nodes, target);
+                            for member in target..=end {
+                                mark(member, 2, nodes, &mut queue);
+                            }
+                        } else {
+                            mark(target, 2, nodes, &mut queue);
+                        }
+                    } else {
+                        diagnostics.push(unresolved_ref("unresolved-perform", &reference));
+                    }
+                }
+                RefKind::PerformThru => {
+                    let (start, start_ambiguous) = resolve_node(
+                        &by_name,
+                        nodes,
+                        &reference.target,
+                        index,
+                        reference.qualifier.as_deref(),
+                    );
+                    let end_name = reference.thru_target.clone().unwrap_or_default();
+                    let (end, end_ambiguous) =
+                        resolve_node(&by_name, nodes, &end_name, index, None);
+                    if start_ambiguous || end_ambiguous {
+                        diagnostics.push(ambiguous_ref(&reference));
+                    }
+                    match (start, end) {
+                        (Some(start), Some(end)) => {
+                            let (lo, hi) = if start <= end {
+                                (start, end)
+                            } else {
+                                (end, start)
+                            };
+                            for member in lo..=hi {
+                                mark(member, 2, nodes, &mut queue);
+                            }
+                        }
+                        _ => {
+                            diagnostics.push(unresolved_ref("unresolved-perform-thru", &reference))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mark(index: usize, mode: u8, nodes: &mut [ProcNode], queue: &mut VecDeque<(usize, u8)>) {
+    if nodes[index].reach & mode == 0 {
+        nodes[index].reach |= mode;
+        queue.push_back((index, mode));
+    }
+}
+
+fn resolve_node(
+    by_name: &HashMap<String, Vec<usize>>,
+    nodes: &[ProcNode],
+    name: &str,
+    source_index: usize,
+    qualifier: Option<&str>,
+) -> (Option<usize>, bool) {
+    let Some(indexes) = by_name.get(name) else {
+        return (None, false);
+    };
+
+    if let Some(qualifier) = qualifier {
+        let qualified: Vec<usize> = indexes
+            .iter()
+            .copied()
+            .filter(|index| scope_name(nodes, *index) == Some(qualifier))
+            .collect();
+        return (qualified.first().copied(), qualified.len() > 1);
+    }
+
+    if indexes.len() == 1 {
+        return (indexes.first().copied(), false);
+    }
+
+    let source_scope = scope_name(nodes, source_index);
+    let local: Vec<usize> = indexes
+        .iter()
+        .copied()
+        .filter(|index| scope_name(nodes, *index) == source_scope)
+        .collect();
+    let local_len = local.len();
+    if let Some(local) = local.first() {
+        return (Some(*local), local_len > 1);
+    }
+
+    let sections: Vec<usize> = indexes
+        .iter()
+        .copied()
+        .filter(|index| nodes[*index].kind == ProcKind::Section)
+        .collect();
+    if sections.len() == 1 {
+        return (sections.first().copied(), true);
+    }
+
+    (indexes.first().copied(), true)
+}
+
+fn scope_name(nodes: &[ProcNode], index: usize) -> Option<&str> {
+    if nodes[index].kind == ProcKind::Section {
+        Some(nodes[index].name.as_str())
+    } else {
+        nodes[index].section.as_deref()
+    }
+}
+
+fn same_section_scope(nodes: &[ProcNode], a: usize, b: usize) -> bool {
+    scope_name(nodes, a).is_some() && scope_name(nodes, a) == scope_name(nodes, b)
+}
+
+fn section_end(nodes: &[ProcNode], section: usize) -> usize {
+    let mut end = section;
+    for index in (section + 1)..nodes.len() {
+        if nodes[index].kind == ProcKind::Section {
+            break;
+        }
+        end = index;
+    }
+    end
+}
+
+fn reference_display(reference: &ProcRef) -> String {
+    let mut target = reference.target.clone();
+    if let Some(qualifier) = &reference.qualifier {
+        target.push_str(" IN ");
+        target.push_str(qualifier);
+    }
+    if let (Some(end), RefKind::PerformThru) = (&reference.thru_target, &reference.kind) {
+        target.push_str(" THRU ");
+        target.push_str(end);
+    }
+    target
+}
+
+fn ambiguous_ref(reference: &ProcRef) -> Diagnostic {
+    let target = reference_display(reference);
+    Diagnostic::warn(
+        "ambiguous-procedure-reference",
+        &reference.file,
+        reference.line,
+        Some(target.clone()),
+        format!(
+            "procedure reference {target} is ambiguous after local and qualified resolution; first occurrence used"
+        ),
+    )
+}
+
+fn unresolved_ref(kind: &str, reference: &ProcRef) -> Diagnostic {
+    let target = reference_display(reference);
+    Diagnostic::warn(
+        kind,
+        &reference.file,
+        reference.line,
+        Some(target.clone()),
+        format!("procedure reference {target} could not be resolved"),
+    )
+}
