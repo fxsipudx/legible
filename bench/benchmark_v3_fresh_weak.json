@@ -1,0 +1,748 @@
+{
+  "version": "legible-bench/3-fresh",
+  "name": "ORCA fresh-program raw vs select check on a cheaper model (exploratory)",
+  "status": "exploratory, not preregistered; same audited tasks as benchmark_v3_fresh.json, conditions raw and select, run with --devin-model gemini-3-8-flash-medium",
+  "model_settings": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "temperature": 0,
+    "max_tokens_per_step": 2048,
+    "max_steps": 40,
+    "anthropic_version": "2023-06-01",
+    "max_seconds_per_run": 1800
+  },
+  "devin_model_settings": {
+    "provider": "devin-cli",
+    "model": "gemini-3-8-flash-medium",
+    "model_display_name": "Gemini 3.8 Flash Medium",
+    "permission_mode": "autonomous",
+    "sandbox": true,
+    "process_model": "in-process",
+    "subagents_enabled": false,
+    "read_config_from": "all supported external rule/skill/config importers disabled",
+    "tested_cli_version": "3000.16.16",
+    "max_seconds_per_run": 1800,
+    "token_source": "ATIF final_metrics total_prompt_tokens/total_completion_tokens when present, otherwise summed step metrics",
+    "network_access": "sandbox child-process network limited to invalid.invalid allowlist; built-in webfetch/web_search denied by permission rules; attempts audited from ATIF tool calls",
+    "security_audit": "ATIF tool arguments are scanned for web tool use, network shell commands, denied-root references, and parent traversal",
+    "residual_context_note": "Devin built-in/account-injected skills or system context may remain when not controlled by documented read_config_from settings; they are held constant across conditions and audited rather than falsely claimed absent"
+  },
+  "design": {
+    "conditions": [
+      "raw",
+      "select"
+    ],
+    "replicates": 2,
+    "programs": [
+      "ORCGJ04",
+      "ORCGU02",
+      "ORCGI06"
+    ]
+  },
+  "programs": {
+    "ORCGJ04": {
+      "source": "cobol/orca24/ORCGJ04.CBL",
+      "copy_path": "cobol/copy",
+      "description": "large fixed-format ORCA program not used in v1/v2"
+    },
+    "ORCGU02": {
+      "source": "cobol/orca11/ORCGU02.CBL",
+      "copy_path": "cobol/copy",
+      "description": "large fixed-format ORCA program not used in v1/v2"
+    },
+    "ORCGI06": {
+      "source": "cobol/orca31/ORCGI06.CBL",
+      "copy_path": "cobol/copy",
+      "description": "large fixed-format ORCA program not used in v1/v2"
+    }
+  },
+  "tasks": [
+    {
+      "id": "orcgj04_callers",
+      "program": "ORCGJ04",
+      "points": 5,
+      "question": "List every active direct PERFORM statement whose target is 410112-KOUI-SPACHK-SEC in ORCGJ04.CBL. Include each statement separately, do not include commented-out references, and do not infer transitive callers.",
+      "fields": {
+        "edges": "array of objects with exactly the keys caller (exact name of the section containing the PERFORM) and line (integer source line)"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "caller": "300-SCREEN-SEC",
+              "line": 1130
+            },
+            {
+              "caller": "300-SCREEN-SEC",
+              "line": 1135
+            },
+            {
+              "caller": "3011-J98-SET-SEC",
+              "line": 1783
+            },
+            {
+              "caller": "30112-AKUSEI-COMMENT-SEC",
+              "line": 1826
+            },
+            {
+              "caller": "220-INPUT-CHK-SEC",
+              "line": 2916
+            },
+            {
+              "caller": "41001-KOUI-ALLCHK-SEC",
+              "line": 5984
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgj04_mcpfunc_writes",
+      "program": "ORCGJ04",
+      "points": 5,
+      "question": "List every active simple MOVE statement in ORCGJ04.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections.",
+      "fields": {
+        "writes": "array of objects with exactly the keys line (integer source line) and value (the literal without quotes)"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "line": 1052,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 1075,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 5866,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6183,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6807,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6827,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 7024,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 7297,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 7370,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 7486,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 7595,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 7779,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 7803,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8022,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 8036,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8065,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 8349,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 8460,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8552,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 8644,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8703,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8778,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 10020,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 10033,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 10048,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 10080,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgj04_call_census",
+      "program": "ORCGJ04",
+      "points": 3,
+      "question": "In the main ORCGJ04.CBL source (not copybooks), count active CALL statements. Report static_statements as all literal-target CALL statements, distinct_static_targets as the number of distinct literal targets, and dynamic_statements as CALL statements whose target is a data name.",
+      "fields": {
+        "static_statements": "integer",
+        "distinct_static_targets": "integer",
+        "dynamic_statements": "integer"
+      },
+      "checks": [
+        {
+          "path": "static_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 75
+        },
+        {
+          "path": "distinct_static_targets",
+          "op": "eq",
+          "points": 1,
+          "value": 34
+        },
+        {
+          "path": "dynamic_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "orcgj04_dead_section",
+      "program": "ORCGJ04",
+      "points": 5,
+      "question": "Is 32021-KNK-KOUI-SEC reachable by a conservative static path from the program entry of ORCGJ04.CBL? List every active PERFORM of it, and say whether each containing section is itself reachable. An active PERFORM inside unreachable code does not make its target reachable.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "performs": "array of objects with exactly the keys caller (exact name of the containing section), line (integer source line) and caller_reach (entry|performed|entry+performed|none)"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "points": 2,
+          "value": "none"
+        },
+        {
+          "path": "performs",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            {
+              "caller": "3203-KNKYAKSET-HEN-SEC",
+              "line": 2462,
+              "caller_reach": "none"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgj04_mcparea",
+      "program": "ORCGJ04",
+      "points": 2,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGJ04.CBL? Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "points": 1,
+          "value": "unresolved"
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "points": 1,
+          "value": 841
+        }
+      ]
+    },
+    {
+      "id": "orcgu02_callers",
+      "program": "ORCGU02",
+      "points": 5,
+      "question": "List every active direct PERFORM statement whose target is 493-CLEAR-SEC in ORCGU02.CBL. Include each statement separately, do not include commented-out references, and do not infer transitive callers.",
+      "fields": {
+        "edges": "array of objects with exactly the keys caller (exact name of the section containing the PERFORM) and line (integer source line)"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "caller": "200-GMNSENI",
+              "line": 2316
+            },
+            {
+              "caller": "4102-KIHON-CHK-SEC",
+              "line": 2514
+            },
+            {
+              "caller": "4104-SELNUM-CHK-SEC",
+              "line": 3523
+            },
+            {
+              "caller": "495-PRINT-SEC",
+              "line": 5115
+            },
+            {
+              "caller": "49001-KOUSIN-SEC",
+              "line": 5318
+            },
+            {
+              "caller": "4109-TOUROKU-CHK-SEC",
+              "line": 5572
+            },
+            {
+              "caller": "4910-DELETE-SYORI-SEC",
+              "line": 6713
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgu02_mcpfunc_writes",
+      "program": "ORCGU02",
+      "points": 5,
+      "question": "List every active simple MOVE statement in ORCGU02.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections.",
+      "fields": {
+        "writes": "array of objects with exactly the keys line (integer source line) and value (the literal without quotes)"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "line": 2058,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 2113,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 2753,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 4674,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 4686,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 5740,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 5761,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 5828,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 5908,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 5951,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 6074,
+              "value": "SHELL"
+            },
+            {
+              "line": 6248,
+              "value": "SHELL"
+            },
+            {
+              "line": 6384,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 6409,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 6434,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 6459,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 6573,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 6647,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6685,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 7305,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 7492,
+              "value": "PUSHEVENT"
+            },
+            {
+              "line": 8560,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 8648,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 8980,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 8993,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 9006,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 9059,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgu02_call_census",
+      "program": "ORCGU02",
+      "points": 3,
+      "question": "In the main ORCGU02.CBL source (not copybooks), count active CALL statements. Report static_statements as all literal-target CALL statements, distinct_static_targets as the number of distinct literal targets, and dynamic_statements as CALL statements whose target is a data name.",
+      "fields": {
+        "static_statements": "integer",
+        "distinct_static_targets": "integer",
+        "dynamic_statements": "integer"
+      },
+      "checks": [
+        {
+          "path": "static_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 72
+        },
+        {
+          "path": "distinct_static_targets",
+          "op": "eq",
+          "points": 1,
+          "value": 28
+        },
+        {
+          "path": "dynamic_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 2
+        }
+      ]
+    },
+    {
+      "id": "orcgu02_dead_section",
+      "program": "ORCGU02",
+      "points": 5,
+      "question": "Is 900-QRCDHKN-READ-SEC reachable by a conservative static path from the program entry of ORCGU02.CBL? List every active PERFORM of it, and say whether each containing section is itself reachable. An active PERFORM inside unreachable code does not make its target reachable.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "performs": "array of objects with exactly the keys caller (exact name of the containing section), line (integer source line) and caller_reach (entry|performed|entry+performed|none)"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "points": 2,
+          "value": "none"
+        },
+        {
+          "path": "performs",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            {
+              "caller": "4906-QRHKCD-KAIJO-SEC",
+              "line": 6560,
+              "caller_reach": "none"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgu02_mcparea",
+      "program": "ORCGU02",
+      "points": 2,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGU02.CBL? Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "points": 1,
+          "value": "unresolved"
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "points": 1,
+          "value": 617
+        }
+      ]
+    },
+    {
+      "id": "orcgi06_callers",
+      "program": "ORCGI06",
+      "points": 5,
+      "question": "List every active direct PERFORM statement whose target is 2300-HKNCOMBI-SET-SEC in ORCGI06.CBL. Include each statement separately, do not include commented-out references, and do not infer transitive callers.",
+      "fields": {
+        "edges": "array of objects with exactly the keys caller (exact name of the section containing the PERFORM) and line (integer source line)"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "caller": "2121-NYUIN-TOUROKU-SEC",
+              "line": 5619
+            },
+            {
+              "caller": "2121-TAIIN-TOUROKU-SEC",
+              "line": 5681
+            },
+            {
+              "caller": "2121-GAIHAKU-TOUROKU-SEC",
+              "line": 5794
+            },
+            {
+              "caller": "2121-SYOKUJI-TOUROKU-SEC",
+              "line": 5847
+            },
+            {
+              "caller": "2121-DOCTOR-TOUROKU-SEC",
+              "line": 5899
+            },
+            {
+              "caller": "2121-IDOKABTUBRM-TOUROKU-SEC",
+              "line": 5994
+            },
+            {
+              "caller": "2121-DELNYUIN-TOUROKU-SEC",
+              "line": 6040
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgi06_mcpfunc_writes",
+      "program": "ORCGI06",
+      "points": 5,
+      "question": "List every active simple MOVE statement in ORCGI06.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections.",
+      "fields": {
+        "writes": "array of objects with exactly the keys line (integer source line) and value (the literal without quotes)"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "line": 8789,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 8806,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 8820,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 8834,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 8848,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 8862,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 8876,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 8890,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgi06_call_census",
+      "program": "ORCGI06",
+      "points": 3,
+      "question": "In the main ORCGI06.CBL source (not copybooks), count active CALL statements. Report static_statements as all literal-target CALL statements, distinct_static_targets as the number of distinct literal targets, and dynamic_statements as CALL statements whose target is a data name.",
+      "fields": {
+        "static_statements": "integer",
+        "distinct_static_targets": "integer",
+        "dynamic_statements": "integer"
+      },
+      "checks": [
+        {
+          "path": "static_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 41
+        },
+        {
+          "path": "distinct_static_targets",
+          "op": "eq",
+          "points": 1,
+          "value": 26
+        },
+        {
+          "path": "dynamic_statements",
+          "op": "eq",
+          "points": 1,
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "orcgi06_dead_section",
+      "program": "ORCGI06",
+      "points": 5,
+      "question": "Is 900-ORDER-KEY4-FET-SEC reachable by a conservative static path from the program entry of ORCGI06.CBL? List every active PERFORM of it, and say whether each containing section is itself reachable. An active PERFORM inside unreachable code does not make its target reachable.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "performs": "array of objects with exactly the keys caller (exact name of the containing section), line (integer source line) and caller_reach (entry|performed|entry+performed|none)"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "points": 2,
+          "value": "none"
+        },
+        {
+          "path": "performs",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            {
+              "caller": "3101-PTIDOLST-SEC",
+              "line": 1616,
+              "caller_reach": "none"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orcgi06_mcparea",
+      "program": "ORCGI06",
+      "points": 2,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGI06.CBL? Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "points": 1,
+          "value": "unresolved"
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "points": 1,
+          "value": 381
+        }
+      ]
+    }
+  ]
+}

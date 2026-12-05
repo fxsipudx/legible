@@ -189,6 +189,22 @@ The changes were adopted (every new-interface run used repeated `--select` with 
 - Agents still grepped the raw source to re-check facts even with the source line shown next to each record.
 - Remaining turns went to deriving counts from listings (for example distinct call targets) with `jq` or Python, and to re-reading output the agent had redirected to a file.
 
+## Cheaper-model check: Gemini 3.8 Flash Medium (exploratory)
+
+The fresh-program task set (`bench/benchmark_v3_fresh_weak.json`: same 15 audited tasks, conditions raw and select) was run through Devin CLI with `gemini-3-8-flash-medium`, two replicates, twelve sessions, no failures, no audit findings. The select condition used the multi-query/evidence binary from commit `a32f325`. Per-run rows are in `bench/results/2026-12-05-v3-fresh-gemini-3-8-flash-medium/`.
+
+| condition | accuracy | cumulative input tokens | noncached input | output tokens | steps | seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| raw | 1.000 | 2,240,526 | 220,091 | 23,207 | 59.2 | 238 |
+| select | 1.000 | 1,406,550 | 159,186 | 15,093 | 41.7 | 152 |
+
+The hypothesis that a cheaper model needs the structure to get answers right was not supported: it scored 60/60 in every run of both conditions. Select used 0.63 of the input tokens, 0.70 of the steps and 0.64 of the wall time. At list prices that is roughly $0.28 per run against $0.41 (about a third less); this is an estimate from token counts, not billing data.
+
+## Extractor fixes found by the cross-program audit
+
+- CALL literal targets now keep their case (`coblog`, not `COBLOG`). Across ORCA, 752 call records changed, all case-only.
+- A GO TO from a performed range to an earlier procedure no longer makes every later procedure entry-reachable; reachability now continues only to the end of the active performed range, iterated to a fixpoint. Across ORCA this changed 776 procedures in 11 programs (749 `entry+performed` to `performed`, 26 `entry` to `none`, 1 `entry` to `entry+performed`); none went from `none` to reachable. On the ten most-affected programs plus `ORCGS02` and `ORCGKT01`, section-level liveness now matches an independent PERFORM/GO TO closure over the raw source exactly; before the fix Legible had 13 extra live sections across seven of them.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

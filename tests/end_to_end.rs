@@ -76,6 +76,220 @@ fn expands_copies_and_marks_commented_out_code_unreachable() {
 }
 
 #[test]
+fn call_literal_targets_preserve_case_in_text_and_jsonl() {
+    let dir = temp_dir("call-target-case");
+    let program_path = dir.join("CALLCASE.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. CALLCASE.\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       01  WS-TARGET        PIC X(08).\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           CALL \"lower_name\"\n",
+            "           CALL \"MixedCase\"\n",
+            "           CALL WS-TARGET\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let text = emit::emit_text(&program);
+    assert!(text.contains("target=lower_name"));
+    assert!(text.contains("target=MixedCase"));
+    assert!(text.contains("target=variable:WS-TARGET"));
+
+    let jsonl = emit::emit_jsonl(&program);
+    assert!(jsonl.contains("\"target\":\"lower_name\""));
+    assert!(jsonl.contains("\"target\":\"MixedCase\""));
+    assert!(jsonl.contains("\"target\":\"variable:WS-TARGET\""));
+}
+
+#[test]
+fn performed_goto_inside_active_range_does_not_create_entry_fallthrough() {
+    let dir = temp_dir("performed-goto-inside-range");
+    let program_path = dir.join("GOTOIN.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. GOTOIN.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           PERFORM A-SEC\n",
+            "           EXIT PROGRAM.\n",
+            "       B-SEC SECTION.\n",
+            "       B-PAR.\n",
+            "           EXIT.\n",
+            "       A-SEC SECTION.\n",
+            "           GO TO B-PAR.\n",
+            "       A-EXT.\n",
+            "           EXIT.\n",
+            "       Z-SEC SECTION.\n",
+            "       Z-PAR.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let reach = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .reach_label()
+    };
+    assert_eq!(reach("MAIN"), "entry");
+    assert_eq!(reach("B-SEC"), "none");
+    assert_eq!(reach("B-PAR"), "performed");
+    assert_eq!(reach("A-SEC"), "performed");
+    assert_eq!(reach("A-EXT"), "performed");
+    assert_eq!(reach("Z-SEC"), "none");
+    assert_eq!(reach("Z-PAR"), "none");
+}
+
+#[test]
+fn later_perform_thru_can_enlarge_the_active_range_before_goto_resolution() {
+    let dir = temp_dir("performed-goto-enlarged-range");
+    let program_path = dir.join("GOTOFIX.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. GOTOFIX.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           PERFORM A-SEC\n",
+            "           PERFORM B-SEC\n",
+            "           EXIT PROGRAM.\n",
+            "       A-SEC SECTION.\n",
+            "           GO TO X-PAR.\n",
+            "       A-EXT.\n",
+            "           EXIT.\n",
+            "       B-SEC SECTION.\n",
+            "           PERFORM A-SEC THRU X-END\n",
+            "       B-EXT.\n",
+            "           EXIT.\n",
+            "       X-SEC SECTION.\n",
+            "       X-PAR.\n",
+            "           EXIT.\n",
+            "       X-END.\n",
+            "           EXIT.\n",
+            "       Z-SEC SECTION.\n",
+            "       Z-PAR.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let reach = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .reach_label()
+    };
+    assert_eq!(reach("X-PAR"), "performed");
+    assert_eq!(reach("X-END"), "performed");
+    assert_eq!(reach("Z-SEC"), "none");
+    assert_eq!(reach("Z-PAR"), "none");
+}
+
+#[test]
+fn performed_goto_after_active_range_keeps_entry_fallthrough() {
+    let dir = temp_dir("performed-goto-after-range");
+    let program_path = dir.join("GOTOOUT.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. GOTOOUT.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           PERFORM A-SEC\n",
+            "           EXIT PROGRAM.\n",
+            "       A-SEC SECTION.\n",
+            "           GO TO C-PAR.\n",
+            "       A-EXT.\n",
+            "           EXIT.\n",
+            "       C-SEC SECTION.\n",
+            "       C-PAR.\n",
+            "           EXIT.\n",
+            "       Z-SEC SECTION.\n",
+            "       Z-PAR.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let reach = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .reach_label()
+    };
+    assert_eq!(reach("A-SEC"), "performed");
+    assert_eq!(reach("A-EXT"), "performed");
+    assert_eq!(reach("C-PAR"), "entry");
+    assert_eq!(reach("Z-SEC"), "entry");
+    assert_eq!(reach("Z-PAR"), "entry");
+}
+
+#[test]
+fn entry_fallthrough_without_perform_reaches_following_procedures() {
+    let dir = temp_dir("entry-fallthrough");
+    let program_path = dir.join("FALLTHRU.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. FALLTHRU.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           DISPLAY \"start\".\n",
+            "       NEXT-SEC SECTION.\n",
+            "       NEXT-PAR.\n",
+            "           EXIT.\n",
+            "       LAST-SEC SECTION.\n",
+            "       LAST-PAR.\n",
+            "           EXIT.\n",
+        ),
+    )
+    .unwrap();
+
+    let expanded = source::expand_source(&program_path, &[], "fixed").unwrap();
+    let program = parse::analyze(expanded, program_path);
+    let reach = |name: &str| {
+        program
+            .procedures
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .reach_label()
+    };
+    assert_eq!(reach("MAIN"), "entry");
+    assert_eq!(reach("NEXT-SEC"), "entry");
+    assert_eq!(reach("NEXT-PAR"), "entry");
+    assert_eq!(reach("LAST-SEC"), "entry");
+    assert_eq!(reach("LAST-PAR"), "entry");
+}
+
+#[test]
 fn reports_unresolved_copybooks_without_inventing_structure() {
     let dir = temp_dir("missing-copy");
     let program_path = dir.join("TEST2.CBL");

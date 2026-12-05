@@ -3,7 +3,7 @@ use crate::model::{
     RefKind, SourceFormat, Token, TokenKind,
 };
 use crate::source;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
@@ -463,7 +463,7 @@ fn parse_call_target(tokens: &[Token], i: usize) -> Option<String> {
         return None;
     }
     match tokens[j].kind {
-        TokenKind::StringLit => Some(tokens[j].text.to_uppercase()),
+        TokenKind::StringLit => Some(tokens[j].text.clone()),
         TokenKind::Word | TokenKind::Number => Some(format!("variable:{}", tokens[j].text)),
         TokenKind::Punct => None,
     }
@@ -691,116 +691,173 @@ fn compute_reachability(nodes: &mut [ProcNode], diagnostics: &mut Vec<Diagnostic
     for (index, node) in nodes.iter().enumerate() {
         by_name.entry(node.name.clone()).or_default().push(index);
     }
-    for (name, indexes) in &by_name {
-        if indexes.len() > 1 {
-            let first = &nodes[indexes[0]];
-            let mut diagnostic = Diagnostic::warn(
-                "duplicate-procedure-name",
-                &first.file,
-                first.line,
-                Some(name.clone()),
-                format!(
-                    "procedure name {name} occurs {} times; local and qualified references are resolved before ambiguity is reported",
-                    indexes.len()
-                ),
-            );
-            diagnostic.severity = "info".into();
-            diagnostics.push(diagnostic);
-        }
+    let mut duplicate_names: Vec<_> = by_name
+        .iter()
+        .filter(|(_, indexes)| indexes.len() > 1)
+        .collect();
+    duplicate_names.sort_by_key(|(_, indexes)| indexes[0]);
+    for (name, indexes) in duplicate_names {
+        let first = &nodes[indexes[0]];
+        let mut diagnostic = Diagnostic::warn(
+            "duplicate-procedure-name",
+            &first.file,
+            first.line,
+            Some(name.clone()),
+            format!(
+                "procedure name {name} occurs {} times; local and qualified references are resolved before ambiguity is reported",
+                indexes.len()
+            ),
+        );
+        diagnostic.severity = "info".into();
+        diagnostics.push(diagnostic);
     }
 
+    let mut range_ends = vec![None; nodes.len()];
+    let mut conditional_gotos = BTreeSet::new();
+    let mut applied_goto_end = BTreeMap::new();
+    let mut committed_gotos = BTreeSet::new();
     let mut queue = VecDeque::new();
     mark(0, 1, nodes, &mut queue);
-    while let Some((index, mode)) = queue.pop_front() {
-        if mode == 1
-            && nodes[index].terminal.is_none()
-            && !nodes[index].unconditional_goto
-            && index + 1 < nodes.len()
-        {
-            mark(index + 1, 1, nodes, &mut queue);
-        }
 
-        let refs = nodes[index].refs.clone();
-        for reference in refs {
-            match reference.kind {
-                RefKind::Goto => {
-                    let (target, ambiguous) = resolve_node(
-                        &by_name,
-                        nodes,
-                        &reference.target,
-                        index,
-                        reference.qualifier.as_deref(),
-                    );
-                    if ambiguous {
-                        diagnostics.push(ambiguous_ref(&reference));
-                    }
-                    if let Some(target) = target {
-                        let target_mode = if mode == 2 && same_section_scope(nodes, index, target) {
-                            2
-                        } else {
-                            1
-                        };
-                        mark(target, target_mode, nodes, &mut queue);
-                    } else {
-                        diagnostics.push(unresolved_ref("unresolved-goto", &reference));
-                    }
-                }
-                RefKind::Perform => {
-                    let (target, ambiguous) = resolve_node(
-                        &by_name,
-                        nodes,
-                        &reference.target,
-                        index,
-                        reference.qualifier.as_deref(),
-                    );
-                    if ambiguous {
-                        diagnostics.push(ambiguous_ref(&reference));
-                    }
-                    if let Some(target) = target {
-                        if nodes[target].kind == ProcKind::Section {
-                            let end = section_end(nodes, target);
-                            for member in target..=end {
-                                mark(member, 2, nodes, &mut queue);
-                            }
-                        } else {
-                            mark(target, 2, nodes, &mut queue);
+    loop {
+        while let Some((index, mode)) = queue.pop_front() {
+            if mode == 1
+                && nodes[index].terminal.is_none()
+                && !nodes[index].unconditional_goto
+                && index + 1 < nodes.len()
+            {
+                mark(index + 1, 1, nodes, &mut queue);
+            }
+
+            let refs = nodes[index].refs.clone();
+            for (ref_index, reference) in refs.into_iter().enumerate() {
+                match reference.kind {
+                    RefKind::Goto => {
+                        let (target, ambiguous) = resolve_node(
+                            &by_name,
+                            nodes,
+                            &reference.target,
+                            index,
+                            reference.qualifier.as_deref(),
+                        );
+                        if ambiguous {
+                            diagnostics.push(ambiguous_ref(&reference));
                         }
-                    } else {
-                        diagnostics.push(unresolved_ref("unresolved-perform", &reference));
-                    }
-                }
-                RefKind::PerformThru => {
-                    let (start, start_ambiguous) = resolve_node(
-                        &by_name,
-                        nodes,
-                        &reference.target,
-                        index,
-                        reference.qualifier.as_deref(),
-                    );
-                    let end_name = reference.thru_target.clone().unwrap_or_default();
-                    let (end, end_ambiguous) =
-                        resolve_node(&by_name, nodes, &end_name, index, None);
-                    if start_ambiguous || end_ambiguous {
-                        diagnostics.push(ambiguous_ref(&reference));
-                    }
-                    match (start, end) {
-                        (Some(start), Some(end)) => {
-                            let (lo, hi) = if start <= end {
-                                (start, end)
+                        if let Some(target) = target {
+                            if mode == 2 && same_section_scope(nodes, index, target) {
+                                mark(target, 2, nodes, &mut queue);
+                            } else if mode == 2 && nodes[index].reach & 1 == 0 {
+                                conditional_gotos.insert((index, ref_index, target));
                             } else {
-                                (end, start)
-                            };
-                            for member in lo..=hi {
-                                mark(member, 2, nodes, &mut queue);
+                                mark(target, 1, nodes, &mut queue);
                             }
+                        } else {
+                            diagnostics.push(unresolved_ref("unresolved-goto", &reference));
                         }
-                        _ => {
-                            diagnostics.push(unresolved_ref("unresolved-perform-thru", &reference))
+                    }
+                    RefKind::Perform => {
+                        let (target, ambiguous) = resolve_node(
+                            &by_name,
+                            nodes,
+                            &reference.target,
+                            index,
+                            reference.qualifier.as_deref(),
+                        );
+                        if ambiguous {
+                            diagnostics.push(ambiguous_ref(&reference));
+                        }
+                        if let Some(target) = target {
+                            if nodes[target].kind == ProcKind::Section {
+                                let end = section_end(nodes, target);
+                                mark_performed_range(
+                                    target,
+                                    end,
+                                    nodes,
+                                    &mut queue,
+                                    &mut range_ends,
+                                );
+                            } else {
+                                mark_with_range(
+                                    target,
+                                    2,
+                                    nodes,
+                                    &mut queue,
+                                    &mut range_ends,
+                                    Some(target),
+                                );
+                            }
+                        } else {
+                            diagnostics.push(unresolved_ref("unresolved-perform", &reference));
+                        }
+                    }
+                    RefKind::PerformThru => {
+                        let (start, start_ambiguous) = resolve_node(
+                            &by_name,
+                            nodes,
+                            &reference.target,
+                            index,
+                            reference.qualifier.as_deref(),
+                        );
+                        let end_name = reference.thru_target.clone().unwrap_or_default();
+                        let (end, end_ambiguous) =
+                            resolve_node(&by_name, nodes, &end_name, index, None);
+                        if start_ambiguous || end_ambiguous {
+                            diagnostics.push(ambiguous_ref(&reference));
+                        }
+                        match (start, end) {
+                            (Some(start), Some(end)) => {
+                                let (lo, hi) = if start <= end {
+                                    (start, end)
+                                } else {
+                                    (end, start)
+                                };
+                                mark_performed_range(lo, hi, nodes, &mut queue, &mut range_ends);
+                            }
+                            _ => diagnostics
+                                .push(unresolved_ref("unresolved-perform-thru", &reference)),
                         }
                     }
                 }
             }
         }
+
+        let mut performed_actions = Vec::new();
+        let mut entry_actions = Vec::new();
+        for &key in &conditional_gotos {
+            if committed_gotos.contains(&key) {
+                continue;
+            }
+            let (source, _, target) = key;
+            if nodes[source].reach & 1 != 0 {
+                entry_actions.push(key);
+                continue;
+            }
+            if let Some(end) = range_ends[source] {
+                if target <= end {
+                    if applied_goto_end.get(&key).copied() != Some(end) {
+                        performed_actions.push((key, end));
+                    }
+                    continue;
+                }
+            }
+            entry_actions.push(key);
+        }
+
+        if !performed_actions.is_empty() {
+            for (key, end) in performed_actions {
+                mark_goto_performed_range(key.2, end, nodes, &mut queue, &mut range_ends);
+                applied_goto_end.insert(key, end);
+            }
+            continue;
+        }
+        if !entry_actions.is_empty() {
+            for key in entry_actions {
+                committed_gotos.insert(key);
+                mark(key.2, 1, nodes, &mut queue);
+            }
+            continue;
+        }
+        break;
     }
 }
 
@@ -808,6 +865,51 @@ fn mark(index: usize, mode: u8, nodes: &mut [ProcNode], queue: &mut VecDeque<(us
     if nodes[index].reach & mode == 0 {
         nodes[index].reach |= mode;
         queue.push_back((index, mode));
+    }
+}
+
+fn mark_with_range(
+    index: usize,
+    mode: u8,
+    nodes: &mut [ProcNode],
+    queue: &mut VecDeque<(usize, u8)>,
+    range_ends: &mut [Option<usize>],
+    range_end: Option<usize>,
+) {
+    mark(index, mode, nodes, queue);
+    if mode == 2 {
+        if let Some(end) = range_end {
+            if range_ends[index].is_none_or(|current| end > current) {
+                range_ends[index] = Some(end);
+            }
+        }
+    }
+}
+
+fn mark_performed_range(
+    start: usize,
+    end: usize,
+    nodes: &mut [ProcNode],
+    queue: &mut VecDeque<(usize, u8)>,
+    range_ends: &mut [Option<usize>],
+) {
+    for index in start..=end {
+        mark_with_range(index, 2, nodes, queue, range_ends, Some(end));
+    }
+}
+
+fn mark_goto_performed_range(
+    start: usize,
+    end: usize,
+    nodes: &mut [ProcNode],
+    queue: &mut VecDeque<(usize, u8)>,
+    range_ends: &mut [Option<usize>],
+) {
+    for index in start..=end {
+        mark_with_range(index, 2, nodes, queue, range_ends, Some(end));
+        if nodes[index].terminal.is_some() || nodes[index].unconditional_goto {
+            break;
+        }
     }
 }
 
