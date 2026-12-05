@@ -97,6 +97,18 @@ Each Devin run executes in a fresh temporary workspace copied from the prepared 
 
 Token accounting uses ATIF `final_metrics.total_prompt_tokens` / `total_completion_tokens` when present; otherwise it sums per-step `metrics.prompt_tokens` / `completion_tokens`. If Devin's export schema does not expose token telemetry for a run, cost is reported as missing rather than inferred from wall time or file bytes.
 
+### Harness-hardening amendment after plumbing pilots
+
+Before the official benchmark run, three non-scoring plumbing pilots were executed on the small `ORCBUPMAIN` fixture solely to validate authentication, sandbox startup, answer-file copying, ATIF export, and scoring plumbing. They are infrastructure/pilot evidence only, are not part of the registered 18-run result set, and must not be pooled with official results.
+
+Those pilots exposed two harness-control gaps. Before official execution, the runner was hardened to:
+
+- configure the sandbox child-process network allowlist to the nonexistent `invalid.invalid` domain, so ordinary shell network access should not be usable without an impossible interactive approval;
+- deny the built-in `webfetch` and `web_search` tools and broad HTTP/HTTPS fetch patterns through permission rules;
+- automatically scan exported ATIF tool arguments for web-tool use, network shell commands, references to denied repository/benchmark roots, and parent-directory traversal.
+
+Residual limitation: Devin may still inject built-in, account, or plugin skill metadata that is not controlled by the documented `read_config_from` switches. In the pilot this consisted of small unrelated skill descriptions; no benchmark-specific skill or repository rule was injected. Because any such residual Devin harness context is constant across conditions, it is a generalization/measurement limitation rather than a condition confound. It is audited and reported rather than falsely claimed absent.
+
 ### Secondary controlled harness
 
 The Anthropic tool-use harness remains implemented as a secondary controlled mechanism benchmark. It exposes only `list_files`, `read_file`, `search_text`, `write_answer`, and `run_legible` in `select`, and records exact Anthropic API usage. Its original registered settings were provider Anthropic, model `claude-sonnet-4-6`, temperature `0`, max output tokens per API step `2048`, and maximum tool-use steps `30`. It is not required for the primary Devin conclusions.

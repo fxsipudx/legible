@@ -145,6 +145,9 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn(f"Read({bench.ROOT}/**)", config["permissions"]["deny"])
             self.assertIn(f"Read({out.resolve()}/**)", config["permissions"]["deny"])
             self.assertIn(f"Write({workspace.resolve()}/**)", config["permissions"]["allow"])
+            self.assertEqual(config["sandbox"]["allowed_domains"], ["invalid.invalid"])
+            self.assertIn("webfetch", config["permissions"]["deny"])
+            self.assertIn("web_search", config["permissions"]["deny"])
 
 
     def test_run_devin_with_fake_cli_copies_outputs_and_extracts_metrics(self):
@@ -183,6 +186,7 @@ exit 0
             self.assertEqual(result["metrics"]["output_tokens"], 3)
             self.assertEqual(result["metrics"]["served_model_names"], ["swe-2-1-medium"])
             self.assertTrue(result["metrics"]["legible_used"])
+            self.assertEqual(result["metrics"]["security_audit"]["web_tool_calls"], 0)
 
 
 if __name__ == "__main__":

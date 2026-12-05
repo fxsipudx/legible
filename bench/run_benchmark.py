@@ -730,6 +730,10 @@ def write_devin_config(path, workspace, output_root):
     config = {
         "subagents_enabled": False,
         "read_config_from": {key: False for key in ["agents_standard", "cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud"]},
+        "sandbox": {
+            "allowed_domains": ["invalid.invalid"],
+            "network_mode": "limited",
+        },
         "permissions": {
             "deny": [
                 f"Read({ROOT}/**)",
@@ -738,6 +742,10 @@ def write_devin_config(path, workspace, output_root):
                 "Read(~/.aws/**)",
                 "Read(~/.config/devin/**)",
                 "Read(~/.local/share/devin/**)",
+                "webfetch",
+                "web_search",
+                "Fetch(http://*)",
+                "Fetch(https://*)",
             ],
             "allow": [
                 f"Read({workspace.resolve()}/**)",
@@ -758,7 +766,7 @@ def metric_number(mapping, names):
     return None
 
 
-def extract_atif_metrics(path):
+def extract_atif_metrics(path, denied_roots=None):
     if not path.is_file():
         return {}
     try:
@@ -817,6 +825,11 @@ def extract_atif_metrics(path):
     files_read = set()
     artifact_opened = False
     legible_used = False
+    web_tool_calls = 0
+    network_command_calls = 0
+    denied_root_references = 0
+    parent_traversal_references = 0
+    denied_roots = [str(Path(root).resolve()) for root in (denied_roots or [])]
     for step in data.get("steps", []) if isinstance(data, dict) else []:
         if not isinstance(step, dict):
             continue
@@ -835,12 +848,27 @@ def extract_atif_metrics(path):
                 artifact_opened = True
             if "tools/legible" in argument_text or "./tools/legible" in argument_text:
                 legible_used = True
+            if function_name in {"webfetch", "web_search"}:
+                web_tool_calls += 1
+            command_text = str(arguments.get("command", ""))
+            if function_name == "exec" and any(token in command_text for token in ("curl ", "curl	", "wget ", "wget	", "https://", "http://")):
+                network_command_calls += 1
+            if any(root and root in argument_text for root in denied_roots):
+                denied_root_references += 1
+            if "../" in argument_text:
+                parent_traversal_references += 1
     if tool_calls:
         metrics["tool_calls"] = dict(tool_calls)
     if files_read:
         metrics["files_read"] = sorted(files_read)
     metrics["artifact_opened"] = artifact_opened
     metrics["legible_used"] = legible_used
+    metrics["security_audit"] = {
+        "web_tool_calls": web_tool_calls,
+        "network_command_calls": network_command_calls,
+        "denied_root_references": denied_root_references,
+        "parent_traversal_references": parent_traversal_references,
+    }
     if final:
         metrics["final_metrics"] = final
     return metrics
@@ -882,7 +910,7 @@ def run_devin(config, workdir, output_root, devin_bin=None, model=None):
         (workdir / "agent.stdout").write_bytes(result.stdout)
         (workdir / "agent.stderr").write_bytes(result.stderr)
         copy_run_outputs(stage_workspace, workdir, export_path)
-        metrics = extract_atif_metrics(workdir / "transcript.atif.json")
+        metrics = extract_atif_metrics(workdir / "transcript.atif.json", [ROOT, Path(output_root).resolve()])
         if result.returncode != 0:
             stderr_tail = result.stderr.decode("utf-8", "replace")[-1000:]
             raise BenchmarkError(f"Devin CLI exited with status {result.returncode}: {stderr_tail}")
@@ -1112,6 +1140,7 @@ def report(args):
             "served_model_names": metrics.get("served_model_names"),
             "devin_version": result.get("devin_version"),
             "exit_status": result.get("exit_status"),
+            "security_audit": metrics.get("security_audit"),
         })
 
     grouped = collections.defaultdict(list)

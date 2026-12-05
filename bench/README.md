@@ -65,7 +65,7 @@ python3 bench/run_benchmark.py run \
   --replicate 1
 ```
 
-Each Devin condition runs in a sandboxed fresh temporary workspace with subagents and external config/rule/skill imports disabled. The original repository and benchmark output tree are denied through read permissions. A complete run executes 18 isolated paid model sessions; confirm cost/ACU implications before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.atif.json`, `agent.stdout`, `agent.stderr`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
+Each Devin condition runs in a sandboxed fresh temporary workspace with subagents and documented external config/rule/skill imports disabled. The original repository and benchmark output tree are denied through read permissions. Built-in web tools are denied, sandbox child-process networking is restricted to a nonexistent allowlist domain, and exported ATIF transcripts are automatically scanned for web/network use, denied-root references, and parent traversal. A complete run executes 18 isolated paid model sessions; confirm cost/ACU implications before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.atif.json`, `agent.stdout`, `agent.stderr`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
 
 ## Run with Anthropic (secondary controlled harness)
 

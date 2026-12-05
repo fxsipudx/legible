@@ -33,7 +33,8 @@
     "small_sample_warning": "Two programs and three replicates cannot prove generality. This screen only detects large effects on these representative ORCA tasks.",
     "registered_primary_runner": "devin",
     "secondary_controlled_runner": "anthropic",
-    "devin_harness_note": "Devin is an external-validity agent harness. Harness version, exact requested model, sandbox/autonomous mode, disabled subagents, disabled external config imports, exported ATIF transcript, and hash metadata must be recorded. Results generalize to Devin-style agents rather than proving model-only effects."
+    "devin_harness_note": "Devin is an external-validity agent harness. Harness version, exact requested model, sandbox/autonomous mode, disabled subagents, disabled external config imports, exported ATIF transcript, and hash metadata must be recorded. Results generalize to Devin-style agents rather than proving model-only effects.",
+    "harness_hardening_amendment": "After non-scoring plumbing pilots and before the official benchmark run, network/web-access deny controls and automated ATIF security auditing were added. Plumbing pilots are excluded and not pooled with registered results."
   },
   "programs": {
     "ORCGM01": {
@@ -277,6 +278,9 @@
     "read_config_from": "all supported external rule/skill/config importers disabled",
     "tested_cli_version": "3000.16.16",
     "max_seconds_per_run": 1200,
-    "token_source": "ATIF final_metrics total_prompt_tokens/total_completion_tokens when present, otherwise summed step metrics"
+    "token_source": "ATIF final_metrics total_prompt_tokens/total_completion_tokens when present, otherwise summed step metrics",
+    "network_access": "sandbox child-process network limited to invalid.invalid allowlist; built-in webfetch/web_search denied by permission rules; attempts audited from ATIF tool calls",
+    "security_audit": "ATIF tool arguments are scanned for web tool use, network shell commands, denied-root references, and parent traversal",
+    "residual_context_note": "Devin built-in/account-injected skills or system context may remain when not controlled by documented read_config_from settings; they are held constant across conditions and audited rather than falsely claimed absent"
   }
 }
