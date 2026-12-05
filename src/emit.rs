@@ -1,77 +1,126 @@
 use crate::model::{ProcKind, Program, RefKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+
+fn push_atom(out: &mut String, value: &str) {
+    if is_atom_text(value) {
+        out.push_str(value);
+    } else {
+        push_json_escaped(out, value);
+    }
+}
+
+fn push_atom_opt(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(value) => push_atom(out, value),
+        None => out.push('-'),
+    }
+}
+
+fn push_atom_list(out: &mut String, values: &[String]) {
+    if values.is_empty() {
+        out.push('-');
+        return;
+    }
+    for (index, value) in values.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        push_atom(out, value);
+    }
+}
 
 pub fn emit_text(program: &Program) -> String {
     let files = file_table(program);
-    let mut out = String::new();
+    let file_ids = FileIds::new(&files);
+    let mut out = String::with_capacity(estimated_capacity(program, false));
     let copy_resolved = program
         .copies
         .iter()
         .filter(|copy| copy.status.starts_with("resolved"))
         .count();
-    let _ = writeln!(
-        out,
-        "meta format=legible/1 program={} path={} source_format={} lines={} expanded_lines={} bytes={} copybooks={} reachability=conservative-static",
-        atom(&program.program_id),
-        atom(&program.path.to_string_lossy()),
-        program.source_format.as_str(),
-        program.physical_lines,
-        program.expanded_lines,
-        program.bytes,
-        copy_resolved
-    );
-    for (index, file) in files.iter().enumerate() {
-        let _ = writeln!(out, "file id={} path={}", index + 1, atom(file));
+    out.push_str("meta format=legible/1 program=");
+    push_atom(&mut out, &program.program_id);
+    out.push_str(" path=");
+    push_atom(&mut out, &program.path.to_string_lossy());
+    out.push_str(" source_format=");
+    out.push_str(program.source_format.as_str());
+    out.push_str(" lines=");
+    push_usize(&mut out, program.physical_lines);
+    out.push_str(" expanded_lines=");
+    push_usize(&mut out, program.expanded_lines);
+    out.push_str(" bytes=");
+    push_usize(&mut out, program.bytes);
+    out.push_str(" copybooks=");
+    push_usize(&mut out, copy_resolved);
+    out.push_str(" reachability=conservative-static\n");
+    for (index, file) in file_ids.as_slice().iter().enumerate() {
+        out.push_str("file id=");
+        push_usize(&mut out, index + 1);
+        out.push_str(" path=");
+        push_atom(&mut out, file);
+        out.push('\n');
     }
 
     for copy in &program.copies {
         let path_file = copy
             .resolved_path
             .as_deref()
-            .map(|path| fid(&files, path))
+            .map(|path| file_ids.fid(path))
             .unwrap_or(0);
-        let _ = writeln!(
-            out,
-            "copy file={} line={} name={} status={} path_file={} depth={}",
-            fid(&files, &copy.origin_file),
-            copy.line,
-            atom(&copy.name),
-            copy.status,
-            path_file,
-            copy.depth
-        );
+        out.push_str("copy file=");
+        push_usize(&mut out, file_ids.fid(&copy.origin_file));
+        out.push_str(" line=");
+        push_usize(&mut out, copy.line);
+        out.push_str(" name=");
+        push_atom(&mut out, &copy.name);
+        out.push_str(" status=");
+        out.push_str(&copy.status);
+        out.push_str(" path_file=");
+        push_usize(&mut out, path_file);
+        out.push_str(" depth=");
+        push_usize(&mut out, copy.depth);
+        out.push('\n');
     }
 
     for item in &program.data_items {
-        let _ = writeln!(
-            out,
-            "data file={} name={} level={} line={} parent={} pic={}",
-            fid(&files, &item.file),
-            atom(&item.name),
-            item.level,
-            item.line,
-            item.parent
-                .as_deref()
-                .map(atom)
-                .unwrap_or_else(|| "-".into()),
-            item.pic.as_deref().map(atom).unwrap_or_else(|| "-".into())
-        );
+        out.push_str("data file=");
+        push_usize(&mut out, file_ids.fid(&item.file));
+        out.push_str(" name=");
+        push_atom(&mut out, &item.name);
+        out.push_str(" level=");
+        push_usize(&mut out, usize::from(item.level));
+        out.push_str(" line=");
+        push_usize(&mut out, item.line);
+        out.push_str(" parent=");
+        push_atom_opt(&mut out, item.parent.as_deref());
+        out.push_str(" pic=");
+        push_atom_opt(&mut out, item.pic.as_deref());
+        out.push('\n');
     }
 
     for node in &program.procedures {
-        let _ = writeln!(
-            out,
-            "proc file={} name={} kind={} line={} section={} reach={} terminal={} unconditional_goto={}",
-            fid(&files, &node.file),
-            atom(&node.name),
-            node.kind.as_str(),
-            node.line,
-            node.section.as_deref().map(atom).unwrap_or_else(|| "-".into()),
-            node.reach_label(),
-            node.terminal.as_deref().unwrap_or("-"),
-            node.unconditional_goto
-        );
+        out.push_str("proc file=");
+        push_usize(&mut out, file_ids.fid(&node.file));
+        out.push_str(" name=");
+        push_atom(&mut out, &node.name);
+        out.push_str(" kind=");
+        out.push_str(node.kind.as_str());
+        out.push_str(" line=");
+        push_usize(&mut out, node.line);
+        out.push_str(" section=");
+        push_atom_opt(&mut out, node.section.as_deref());
+        out.push_str(" reach=");
+        out.push_str(node.reach_label());
+        out.push_str(" terminal=");
+        out.push_str(node.terminal.as_deref().unwrap_or("-"));
+        out.push_str(" unconditional_goto=");
+        out.push_str(if node.unconditional_goto {
+            "true"
+        } else {
+            "false"
+        });
+        out.push('\n');
     }
 
     let by_name = procedure_name_map(program);
@@ -81,14 +130,15 @@ pub fn emit_text(program: &Program) -> String {
             && index + 1 < program.procedures.len()
         {
             let next = &program.procedures[index + 1];
-            let _ = writeln!(
-                out,
-                "edge file={} kind=fallthrough from={} to={} line={} resolution=resolved",
-                fid(&files, &next.file),
-                atom(&node.name),
-                atom(&next.name),
-                next.line
-            );
+            out.push_str("edge file=");
+            push_usize(&mut out, file_ids.fid(&next.file));
+            out.push_str(" kind=fallthrough from=");
+            push_atom(&mut out, &node.name);
+            out.push_str(" to=");
+            push_atom(&mut out, &next.name);
+            out.push_str(" line=");
+            push_usize(&mut out, next.line);
+            out.push_str(" resolution=resolved\n");
         }
         for reference in &node.refs {
             let to = match reference.kind {
@@ -129,61 +179,64 @@ pub fn emit_text(program: &Program) -> String {
             } else {
                 "unresolved"
             };
-            let _ = writeln!(
-                out,
-                "edge file={} kind={} from={} to={} qualifier={} line={} resolution={}",
-                fid(&files, &reference.file),
-                reference.kind.as_str(),
-                atom(&node.name),
-                atom(&to),
-                reference
-                    .qualifier
-                    .as_deref()
-                    .map(atom)
-                    .unwrap_or_else(|| "-".into()),
-                reference.line,
-                resolution
-            );
+            out.push_str("edge file=");
+            push_usize(&mut out, file_ids.fid(&reference.file));
+            out.push_str(" kind=");
+            out.push_str(reference.kind.as_str());
+            out.push_str(" from=");
+            push_atom(&mut out, &node.name);
+            out.push_str(" to=");
+            push_atom(&mut out, &to);
+            out.push_str(" qualifier=");
+            push_atom_opt(&mut out, reference.qualifier.as_deref());
+            out.push_str(" line=");
+            push_usize(&mut out, reference.line);
+            out.push_str(" resolution=");
+            out.push_str(resolution);
+            out.push('\n');
         }
         for call in &node.calls {
-            let _ = writeln!(
-                out,
-                "call file={} from={} target={} line={}",
-                fid(&files, &call.file),
-                atom(&node.name),
-                atom(&call.target),
-                call.line
-            );
+            out.push_str("call file=");
+            push_usize(&mut out, file_ids.fid(&call.file));
+            out.push_str(" from=");
+            push_atom(&mut out, &node.name);
+            out.push_str(" target=");
+            push_atom(&mut out, &call.target);
+            out.push_str(" line=");
+            push_usize(&mut out, call.line);
+            out.push('\n');
         }
         for flow in &node.flows {
-            let _ = writeln!(
-                out,
-                "flow file={} from={} op={} line={} read={} write={}",
-                fid(&files, &flow.file),
-                atom(&node.name),
-                flow.op,
-                flow.line,
-                list(&flow.reads),
-                list(&flow.writes)
-            );
+            out.push_str("flow file=");
+            push_usize(&mut out, file_ids.fid(&flow.file));
+            out.push_str(" from=");
+            push_atom(&mut out, &node.name);
+            out.push_str(" op=");
+            out.push_str(&flow.op);
+            out.push_str(" line=");
+            push_usize(&mut out, flow.line);
+            out.push_str(" read=");
+            push_atom_list(&mut out, &flow.reads);
+            out.push_str(" write=");
+            push_atom_list(&mut out, &flow.writes);
+            out.push('\n');
         }
     }
 
     for diagnostic in &program.diagnostics {
-        let _ = writeln!(
-            out,
-            "diag file={} severity={} kind={} line={} target={} message={}",
-            fid(&files, &diagnostic.file),
-            diagnostic.severity,
-            atom(&diagnostic.kind),
-            diagnostic.line,
-            diagnostic
-                .target
-                .as_deref()
-                .map(atom)
-                .unwrap_or_else(|| "-".into()),
-            atom(&diagnostic.message)
-        );
+        out.push_str("diag file=");
+        push_usize(&mut out, file_ids.fid(&diagnostic.file));
+        out.push_str(" severity=");
+        out.push_str(&diagnostic.severity);
+        out.push_str(" kind=");
+        push_atom(&mut out, &diagnostic.kind);
+        out.push_str(" line=");
+        push_usize(&mut out, diagnostic.line);
+        out.push_str(" target=");
+        push_atom_opt(&mut out, diagnostic.target.as_deref());
+        out.push_str(" message=");
+        push_atom(&mut out, &diagnostic.message);
+        out.push('\n');
     }
 
     let reachable = program
@@ -206,91 +259,178 @@ pub fn emit_text(program: &Program) -> String {
         .iter()
         .map(|node| node.flows.len())
         .sum::<usize>();
-    let _ = writeln!(
-        out,
-        "stats procedures={} reachable={} unreachable={} procedure_refs={} external_calls={} data_items={} flows={} copies={} diagnostics={}",
-        program.procedures.len(),
-        reachable,
-        program.procedures.len().saturating_sub(reachable),
-        refs,
-        calls,
-        program.data_items.len(),
-        flows,
-        program.copies.len(),
-        program.diagnostics.len()
-    );
+    out.push_str("stats procedures=");
+    push_usize(&mut out, program.procedures.len());
+    out.push_str(" reachable=");
+    push_usize(&mut out, reachable);
+    out.push_str(" unreachable=");
+    push_usize(&mut out, program.procedures.len().saturating_sub(reachable));
+    out.push_str(" procedure_refs=");
+    push_usize(&mut out, refs);
+    out.push_str(" external_calls=");
+    push_usize(&mut out, calls);
+    out.push_str(" data_items=");
+    push_usize(&mut out, program.data_items.len());
+    out.push_str(" flows=");
+    push_usize(&mut out, flows);
+    out.push_str(" copies=");
+    push_usize(&mut out, program.copies.len());
+    out.push_str(" diagnostics=");
+    push_usize(&mut out, program.diagnostics.len());
+    out.push('\n');
     out
+}
+
+fn push_usize(out: &mut String, mut value: usize) {
+    if value == 0 {
+        out.push('0');
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    while value != 0 {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    out.push_str(std::str::from_utf8(&digits[pos..]).unwrap());
+}
+
+fn push_json_escaped(out: &mut String, input: &str) {
+    out.push('"');
+    let mut start = 0usize;
+    for (index, byte) in input.as_bytes().iter().enumerate() {
+        let escape = match *byte {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if start < index {
+            out.push_str(&input[start..index]);
+        }
+        if let Some(escape) = escape {
+            out.push_str(escape);
+        } else {
+            let _ = write!(out, "\\u{:04x}", byte);
+        }
+        start = index + 1;
+    }
+    if start < input.len() {
+        out.push_str(&input[start..]);
+    }
+    out.push('"');
+}
+
+fn push_json_opt(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(value) => push_json_escaped(out, value),
+        None => out.push_str("null"),
+    }
+}
+
+fn push_json_array(out: &mut String, values: &[String]) {
+    out.push('[');
+    for (index, value) in values.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        push_json_escaped(out, value);
+    }
+    out.push(']');
 }
 
 pub fn emit_jsonl(program: &Program) -> String {
     let files = file_table(program);
-    let mut out = String::new();
+    let file_ids = FileIds::new(&files);
+    let mut out = String::with_capacity(estimated_capacity(program, true));
     let copy_resolved = program
         .copies
         .iter()
         .filter(|copy| copy.status.starts_with("resolved"))
         .count();
-    let _ = writeln!(
-        out,
-        "{{\"type\":\"meta\",\"format\":\"legible/1\",\"program\":{},\"path\":{},\"source_format\":\"{}\",\"lines\":{},\"expanded_lines\":{},\"bytes\":{},\"copybooks\":{},\"reachability\":\"conservative-static\"}}",
-        json(&program.program_id),
-        json(&program.path.to_string_lossy()),
-        program.source_format.as_str(),
-        program.physical_lines,
-        program.expanded_lines,
-        program.bytes,
-        copy_resolved
-    );
-    for (index, file) in files.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "{{\"type\":\"file\",\"id\":{},\"path\":{}}}",
-            index + 1,
-            json(file)
-        );
+    out.push_str("{\"type\":\"meta\",\"format\":\"legible/1\",\"program\":");
+    push_json_escaped(&mut out, &program.program_id);
+    out.push_str(",\"path\":");
+    push_json_escaped(&mut out, &program.path.to_string_lossy());
+    out.push_str(",\"source_format\":\"");
+    out.push_str(program.source_format.as_str());
+    out.push_str("\",\"lines\":");
+    push_usize(&mut out, program.physical_lines);
+    out.push_str(",\"expanded_lines\":");
+    push_usize(&mut out, program.expanded_lines);
+    out.push_str(",\"bytes\":");
+    push_usize(&mut out, program.bytes);
+    out.push_str(",\"copybooks\":");
+    push_usize(&mut out, copy_resolved);
+    out.push_str(",\"reachability\":\"conservative-static\"}\n");
+    for (index, file) in file_ids.as_slice().iter().enumerate() {
+        out.push_str("{\"type\":\"file\",\"id\":");
+        push_usize(&mut out, index + 1);
+        out.push_str(",\"path\":");
+        push_json_escaped(&mut out, file);
+        out.push_str("}\n");
     }
     for copy in &program.copies {
         let path_file = copy
             .resolved_path
             .as_deref()
-            .map(|path| fid(&files, path))
+            .map(|path| file_ids.fid(path))
             .unwrap_or(0);
-        let _ = writeln!(
-            out,
-            "{{\"type\":\"copy\",\"file\":{},\"line\":{},\"name\":{},\"status\":{},\"path_file\":{},\"depth\":{}}}",
-            fid(&files, &copy.origin_file),
-            copy.line,
-            json(&copy.name),
-            json(&copy.status),
-            path_file,
-            copy.depth
-        );
+        out.push_str("{\"type\":\"copy\",\"file\":");
+        push_usize(&mut out, file_ids.fid(&copy.origin_file));
+        out.push_str(",\"line\":");
+        push_usize(&mut out, copy.line);
+        out.push_str(",\"name\":");
+        push_json_escaped(&mut out, &copy.name);
+        out.push_str(",\"status\":");
+        push_json_escaped(&mut out, &copy.status);
+        out.push_str(",\"path_file\":");
+        push_usize(&mut out, path_file);
+        out.push_str(",\"depth\":");
+        push_usize(&mut out, copy.depth);
+        out.push_str("}\n");
     }
     for item in &program.data_items {
-        let _ = writeln!(
-            out,
-            "{{\"type\":\"data\",\"file\":{},\"name\":{},\"level\":{},\"line\":{},\"parent\":{},\"pic\":{}}}",
-            fid(&files, &item.file),
-            json(&item.name),
-            item.level,
-            item.line,
-            item.parent.as_deref().map(json).unwrap_or_else(|| "null".into()),
-            item.pic.as_deref().map(json).unwrap_or_else(|| "null".into())
-        );
+        out.push_str("{\"type\":\"data\",\"file\":");
+        push_usize(&mut out, file_ids.fid(&item.file));
+        out.push_str(",\"name\":");
+        push_json_escaped(&mut out, &item.name);
+        out.push_str(",\"level\":");
+        push_usize(&mut out, usize::from(item.level));
+        out.push_str(",\"line\":");
+        push_usize(&mut out, item.line);
+        out.push_str(",\"parent\":");
+        push_json_opt(&mut out, item.parent.as_deref());
+        out.push_str(",\"pic\":");
+        push_json_opt(&mut out, item.pic.as_deref());
+        out.push_str("}\n");
     }
     for node in &program.procedures {
-        let _ = writeln!(
-            out,
-            "{{\"type\":\"proc\",\"file\":{},\"name\":{},\"kind\":\"{}\",\"line\":{},\"section\":{},\"reach\":\"{}\",\"terminal\":{},\"unconditional_goto\":{}}}",
-            fid(&files, &node.file),
-            json(&node.name),
-            node.kind.as_str(),
-            node.line,
-            node.section.as_deref().map(json).unwrap_or_else(|| "null".into()),
-            node.reach_label(),
-            node.terminal.as_deref().map(json).unwrap_or_else(|| "null".into()),
-            node.unconditional_goto
-        );
+        out.push_str("{\"type\":\"proc\",\"file\":");
+        push_usize(&mut out, file_ids.fid(&node.file));
+        out.push_str(",\"name\":");
+        push_json_escaped(&mut out, &node.name);
+        out.push_str(",\"kind\":\"");
+        out.push_str(node.kind.as_str());
+        out.push_str("\",\"line\":");
+        push_usize(&mut out, node.line);
+        out.push_str(",\"section\":");
+        push_json_opt(&mut out, node.section.as_deref());
+        out.push_str(",\"reach\":\"");
+        out.push_str(node.reach_label());
+        out.push_str("\",\"terminal\":");
+        push_json_opt(&mut out, node.terminal.as_deref());
+        out.push_str(",\"unconditional_goto\":");
+        out.push_str(if node.unconditional_goto {
+            "true"
+        } else {
+            "false"
+        });
+        out.push_str("}\n");
     }
     let by_name = procedure_name_map(program);
     for (index, node) in program.procedures.iter().enumerate() {
@@ -301,7 +441,7 @@ pub fn emit_jsonl(program: &Program) -> String {
             let next = &program.procedures[index + 1];
             write_json_edge(
                 &mut out,
-                fid(&files, &next.file),
+                file_ids.fid(&next.file),
                 "fallthrough",
                 &node.name,
                 &next.name,
@@ -351,7 +491,7 @@ pub fn emit_jsonl(program: &Program) -> String {
             };
             write_json_edge(
                 &mut out,
-                fid(&files, &reference.file),
+                file_ids.fid(&reference.file),
                 reference.kind.as_str(),
                 &node.name,
                 &to,
@@ -361,39 +501,46 @@ pub fn emit_jsonl(program: &Program) -> String {
             );
         }
         for call in &node.calls {
-            let _ = writeln!(
-                out,
-                "{{\"type\":\"call\",\"file\":{},\"from\":{},\"target\":{},\"line\":{}}}",
-                fid(&files, &call.file),
-                json(&node.name),
-                json(&call.target),
-                call.line
-            );
+            out.push_str("{\"type\":\"call\",\"file\":");
+            push_usize(&mut out, file_ids.fid(&call.file));
+            out.push_str(",\"from\":");
+            push_json_escaped(&mut out, &node.name);
+            out.push_str(",\"target\":");
+            push_json_escaped(&mut out, &call.target);
+            out.push_str(",\"line\":");
+            push_usize(&mut out, call.line);
+            out.push_str("}\n");
         }
         for flow in &node.flows {
-            let _ = writeln!(
-                out,
-                "{{\"type\":\"flow\",\"file\":{},\"from\":{},\"op\":{},\"line\":{},\"reads\":{},\"writes\":{}}}",
-                fid(&files, &flow.file),
-                json(&node.name),
-                json(&flow.op),
-                flow.line,
-                json_array(&flow.reads),
-                json_array(&flow.writes)
-            );
+            out.push_str("{\"type\":\"flow\",\"file\":");
+            push_usize(&mut out, file_ids.fid(&flow.file));
+            out.push_str(",\"from\":");
+            push_json_escaped(&mut out, &node.name);
+            out.push_str(",\"op\":");
+            push_json_escaped(&mut out, &flow.op);
+            out.push_str(",\"line\":");
+            push_usize(&mut out, flow.line);
+            out.push_str(",\"reads\":");
+            push_json_array(&mut out, &flow.reads);
+            out.push_str(",\"writes\":");
+            push_json_array(&mut out, &flow.writes);
+            out.push_str("}\n");
         }
     }
     for diagnostic in &program.diagnostics {
-        let _ = writeln!(
-            out,
-            "{{\"type\":\"diagnostic\",\"file\":{},\"severity\":{},\"kind\":{},\"line\":{},\"target\":{},\"message\":{}}}",
-            fid(&files, &diagnostic.file),
-            json(&diagnostic.severity),
-            json(&diagnostic.kind),
-            diagnostic.line,
-            diagnostic.target.as_deref().map(json).unwrap_or_else(|| "null".into()),
-            json(&diagnostic.message)
-        );
+        out.push_str("{\"type\":\"diagnostic\",\"file\":");
+        push_usize(&mut out, file_ids.fid(&diagnostic.file));
+        out.push_str(",\"severity\":");
+        push_json_escaped(&mut out, &diagnostic.severity);
+        out.push_str(",\"kind\":");
+        push_json_escaped(&mut out, &diagnostic.kind);
+        out.push_str(",\"line\":");
+        push_usize(&mut out, diagnostic.line);
+        out.push_str(",\"target\":");
+        push_json_opt(&mut out, diagnostic.target.as_deref());
+        out.push_str(",\"message\":");
+        push_json_escaped(&mut out, &diagnostic.message);
+        out.push_str("}\n");
     }
     let reachable = program
         .procedures
@@ -415,20 +562,53 @@ pub fn emit_jsonl(program: &Program) -> String {
         .iter()
         .map(|node| node.flows.len())
         .sum::<usize>();
-    let _ = writeln!(
-        out,
-        "{{\"type\":\"stats\",\"procedures\":{},\"reachable\":{},\"unreachable\":{},\"procedure_refs\":{},\"external_calls\":{},\"data_items\":{},\"flows\":{},\"copies\":{},\"diagnostics\":{}}}",
-        program.procedures.len(),
-        reachable,
-        program.procedures.len().saturating_sub(reachable),
-        refs,
-        calls,
-        program.data_items.len(),
-        flows,
-        program.copies.len(),
-        program.diagnostics.len()
-    );
+    out.push_str("{\"type\":\"stats\",\"procedures\":");
+    push_usize(&mut out, program.procedures.len());
+    out.push_str(",\"reachable\":");
+    push_usize(&mut out, reachable);
+    out.push_str(",\"unreachable\":");
+    push_usize(&mut out, program.procedures.len().saturating_sub(reachable));
+    out.push_str(",\"procedure_refs\":");
+    push_usize(&mut out, refs);
+    out.push_str(",\"external_calls\":");
+    push_usize(&mut out, calls);
+    out.push_str(",\"data_items\":");
+    push_usize(&mut out, program.data_items.len());
+    out.push_str(",\"flows\":");
+    push_usize(&mut out, flows);
+    out.push_str(",\"copies\":");
+    push_usize(&mut out, program.copies.len());
+    out.push_str(",\"diagnostics\":");
+    push_usize(&mut out, program.diagnostics.len());
+    out.push_str("}\n");
     out
+}
+
+fn estimated_capacity(program: &Program, json: bool) -> usize {
+    let references = program
+        .procedures
+        .iter()
+        .map(|node| node.refs.len())
+        .sum::<usize>();
+    let calls = program
+        .procedures
+        .iter()
+        .map(|node| node.calls.len())
+        .sum::<usize>();
+    let flows = program
+        .procedures
+        .iter()
+        .map(|node| node.flows.len())
+        .sum::<usize>();
+    let records = program.copies.len()
+        + program.data_items.len()
+        + program.procedures.len()
+        + references
+        + calls
+        + flows
+        + program.diagnostics.len()
+        + 8;
+    records * if json { 160 } else { 128 }
 }
 
 fn write_json_edge(
@@ -441,52 +621,83 @@ fn write_json_edge(
     resolution: &str,
     qualifier: Option<&str>,
 ) {
-    let _ = writeln!(
-        out,
-        "{{\"type\":\"edge\",\"file\":{},\"kind\":\"{}\",\"from\":{},\"to\":{},\"qualifier\":{},\"line\":{},\"resolution\":\"{}\"}}",
-        file,
-        kind,
-        json(from),
-        json(to),
-        qualifier.map(json).unwrap_or_else(|| "null".into()),
-        line,
-        resolution
-    );
+    out.push_str("{\"type\":\"edge\",\"file\":");
+    push_usize(out, file);
+    out.push_str(",\"kind\":\"");
+    out.push_str(kind);
+    out.push_str("\",\"from\":");
+    push_json_escaped(out, from);
+    out.push_str(",\"to\":");
+    push_json_escaped(out, to);
+    out.push_str(",\"qualifier\":");
+    push_json_opt(out, qualifier);
+    out.push_str(",\"line\":");
+    push_usize(out, line);
+    out.push_str(",\"resolution\":\"");
+    out.push_str(resolution);
+    out.push_str("\"}\n");
 }
 
 pub(crate) fn file_table(program: &Program) -> Vec<String> {
     let mut files = Vec::new();
-    add_file(&mut files, &program.path.to_string_lossy());
+    let mut seen = HashSet::new();
+    add_file(&mut files, &mut seen, &program.path.to_string_lossy());
     for copy in &program.copies {
-        add_file(&mut files, &copy.origin_file);
+        add_file(&mut files, &mut seen, &copy.origin_file);
         if let Some(path) = &copy.resolved_path {
-            add_file(&mut files, path);
+            add_file(&mut files, &mut seen, path);
         }
     }
     for item in &program.data_items {
-        add_file(&mut files, &item.file);
+        add_file(&mut files, &mut seen, &item.file);
     }
     for node in &program.procedures {
-        add_file(&mut files, &node.file);
+        add_file(&mut files, &mut seen, &node.file);
         for reference in &node.refs {
-            add_file(&mut files, &reference.file);
+            add_file(&mut files, &mut seen, &reference.file);
         }
         for call in &node.calls {
-            add_file(&mut files, &call.file);
+            add_file(&mut files, &mut seen, &call.file);
         }
         for flow in &node.flows {
-            add_file(&mut files, &flow.file);
+            add_file(&mut files, &mut seen, &flow.file);
         }
     }
     for diagnostic in &program.diagnostics {
-        add_file(&mut files, &diagnostic.file);
+        add_file(&mut files, &mut seen, &diagnostic.file);
     }
     files
 }
 
-fn add_file(files: &mut Vec<String>, file: &str) {
-    if !file.is_empty() && !files.iter().any(|existing| existing == file) {
-        files.push(file.to_string());
+fn add_file(files: &mut Vec<String>, seen: &mut HashSet<String>, file: &str) {
+    if file.is_empty() || seen.contains(file) {
+        return;
+    }
+    seen.insert(file.to_string());
+    files.push(file.to_string());
+}
+
+pub(crate) struct FileIds<'a> {
+    files: &'a [String],
+    ids: HashMap<&'a str, usize>,
+}
+
+impl<'a> FileIds<'a> {
+    pub(crate) fn new(files: &'a [String]) -> Self {
+        let ids = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (file.as_str(), index + 1))
+            .collect();
+        Self { files, ids }
+    }
+
+    pub(crate) fn fid(&self, file: &str) -> usize {
+        self.ids.get(file).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn as_slice(&self) -> &'a [String] {
+        self.files
     }
 }
 
@@ -548,27 +759,18 @@ fn resolve_name<'a>(
     indexes.first().map(|index| &program.procedures[*index])
 }
 
-pub(crate) fn atom(input: &str) -> String {
-    if !input.is_empty()
+fn is_atom_text(input: &str) -> bool {
+    !input.is_empty()
         && input
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':' | '@'))
-    {
+}
+
+pub(crate) fn atom(input: &str) -> String {
+    if is_atom_text(input) {
         input.to_string()
     } else {
         json(input)
-    }
-}
-
-fn list(values: &[String]) -> String {
-    if values.is_empty() {
-        "-".into()
-    } else {
-        values
-            .iter()
-            .map(|value| atom(value))
-            .collect::<Vec<_>>()
-            .join(",")
     }
 }
 
@@ -584,19 +786,31 @@ pub(crate) fn json_array(values: &[String]) -> String {
 }
 
 pub(crate) fn json(input: &str) -> String {
-    let mut out = String::from("\"");
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if ch.is_control() => {
-                let _ = write!(out, "\\u{:04x}", ch as u32);
-            }
-            ch => out.push(ch),
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('"');
+    let mut start = 0usize;
+    for (index, byte) in input.as_bytes().iter().enumerate() {
+        let escape = match *byte {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        if start < index {
+            out.push_str(&input[start..index]);
         }
+        if let Some(escape) = escape {
+            out.push_str(escape);
+        } else {
+            let _ = write!(out, "\\u{:04x}", byte);
+        }
+        start = index + 1;
+    }
+    if start < input.len() {
+        out.push_str(&input[start..]);
     }
     out.push('"');
     out

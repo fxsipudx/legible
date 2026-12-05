@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,6 +47,9 @@ pub struct EvidenceLine {
 #[derive(Debug, Clone)]
 pub struct ExpandedSource {
     pub lines: Vec<SourceLine>,
+    pub expanded_line_count: usize,
+    pub tokens: Vec<Token>,
+    pub token_files: HashMap<u32, Arc<str>>,
     pub evidence_lines: Vec<EvidenceLine>,
     pub copies: Vec<CopyEvent>,
     pub diagnostics: Vec<Diagnostic>,
@@ -60,25 +66,79 @@ pub enum TokenKind {
     Punct,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy, Debug)]
+pub struct TokenStr(&'static str);
+
+impl TokenStr {
+    pub fn as_str(&self) -> &str {
+        self.0
+    }
+}
+
+impl Deref for TokenStr {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl AsRef<str> for TokenStr {
+    fn as_ref(&self) -> &str {
+        self.0
+    }
+}
+
+impl fmt::Display for TokenStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl PartialEq for TokenStr {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ptr() == other.0.as_ptr() || self.0 == other.0
+    }
+}
+
+impl Eq for TokenStr {}
+
+impl PartialEq<&str> for TokenStr {
+    fn eq(&self, other: &&str) -> bool {
+        self.0.as_ptr() == other.as_ptr() || self.0 == *other
+    }
+}
+
+impl PartialEq<TokenStr> for &str {
+    fn eq(&self, other: &TokenStr) -> bool {
+        *self == other.0
+    }
+}
+
+impl From<&'static str> for TokenStr {
+    fn from(value: &'static str) -> Self {
+        Self(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Token {
-    pub text: String,
+    pub text: TokenStr,
     pub kind: TokenKind,
-    pub file: Arc<str>,
-    pub line: usize,
-    pub line_index: usize,
-    pub col: usize,
+    pub file: u32,
+    pub line: u32,
+    pub col: u32,
     pub first_in_line: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct DataItem {
-    pub name: String,
+    pub name: TokenStr,
     pub level: u8,
     pub file: String,
     pub line: usize,
-    pub parent: Option<String>,
-    pub pic: Option<String>,
+    pub parent: Option<TokenStr>,
+    pub pic: Option<TokenStr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

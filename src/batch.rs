@@ -1,4 +1,5 @@
 use crate::{emit, parse, source};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +40,15 @@ pub fn run_batch(options: &BatchOptions<'_>) -> Result<(usize, usize, u128), Str
     }
     fs::create_dir_all(options.out_dir)
         .map_err(|err| format!("{}: {err}", options.out_dir.display()))?;
+    let mut parents = BTreeSet::new();
+    for file in &files {
+        if let Some(parent) = batch_output_path(file, options).parent() {
+            parents.insert(parent.to_path_buf());
+        }
+    }
+    for parent in parents {
+        fs::create_dir_all(&parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
 
     let workers = options.jobs.min(files.len()).max(1);
     let copy_cache = source::CopyCache::new();
@@ -95,6 +105,19 @@ pub fn run_batch(options: &BatchOptions<'_>) -> Result<(usize, usize, u128), Str
     Ok((results.len(), errors, started.elapsed().as_micros()))
 }
 
+fn batch_output_path(path: &Path, options: &BatchOptions<'_>) -> PathBuf {
+    let relative = path.strip_prefix(options.root).unwrap_or(path);
+    let out_path = options.out_dir.join(relative);
+    let extension = if options.format == "jsonl" {
+        "jsonl"
+    } else {
+        "legible"
+    };
+    let mut out_os = out_path.into_os_string();
+    out_os.push(format!(".{extension}"));
+    PathBuf::from(out_os)
+}
+
 fn process_one(
     path: &Path,
     options: &BatchOptions<'_>,
@@ -106,15 +129,7 @@ fn process_one(
         .unwrap_or(path)
         .to_string_lossy()
         .to_string();
-    let mut out_path = options.out_dir.join(&relative);
-    let extension = if options.format == "jsonl" {
-        "jsonl"
-    } else {
-        "legible"
-    };
-    let mut out_os = out_path.into_os_string();
-    out_os.push(format!(".{extension}"));
-    out_path = PathBuf::from(out_os);
+    let out_path = batch_output_path(path, options);
     let out_display = out_path.to_string_lossy().to_string();
 
     let fail = |error: String| BatchResult {
@@ -138,19 +153,27 @@ fn process_one(
         Ok(expanded) => expanded,
         Err(err) => return fail(err.to_string()),
     };
+    let expand_us = started.elapsed().as_micros();
+    let analyze_started = Instant::now();
     let mut program = parse::analyze(expanded, path.to_path_buf());
+    let analyze_us = analyze_started.elapsed().as_micros();
     program.elapsed_us = started.elapsed().as_micros();
+    let emit_started = Instant::now();
     let rendered = if options.format == "jsonl" {
         emit::emit_jsonl(&program)
     } else {
         emit::emit_text(&program)
     };
-    if let Some(parent) = out_path.parent() {
-        if let Err(err) = fs::create_dir_all(parent) {
-            return fail(err.to_string());
-        }
+    let emit_us = emit_started.elapsed().as_micros();
+    let write_started = Instant::now();
+    let write_result = fs::write(&out_path, rendered);
+    let write_us = write_started.elapsed().as_micros();
+    if std::env::var("LEGIBLE_PROFILE").is_ok() {
+        eprintln!(
+            "batch-profile expand_us={expand_us} analyze_us={analyze_us} emit_us={emit_us} write_us={write_us}"
+        );
     }
-    if let Err(err) = fs::write(&out_path, rendered) {
+    if let Err(err) = write_result {
         return fail(err.to_string());
     }
 

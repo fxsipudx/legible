@@ -1,8 +1,10 @@
 use crate::model::{
-    CopyEvent, Diagnostic, EvidenceLine, ExpandedSource, SourceFormat, SourceLine, Token, TokenKind,
+    CopyEvent, Diagnostic, EvidenceLine, ExpandedSource, SourceFormat, SourceLine, Token,
+    TokenKind, TokenStr,
 };
 use encoding_rs::{EUC_JP, SHIFT_JIS};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -19,6 +21,7 @@ pub struct CopyCache {
 struct CopyCacheInner {
     resolved: HashMap<String, Option<PathBuf>>,
     normalized: HashMap<(String, bool), Arc<CachedCopy>>,
+    expanded: HashMap<(String, bool), Arc<CopyExpansion>>,
     canonical: HashMap<PathBuf, String>,
     dirs: HashMap<PathBuf, Option<Arc<DirIndex>>>,
 }
@@ -26,7 +29,199 @@ struct CopyCacheInner {
 struct CachedCopy {
     _format: SourceFormat,
     lines: Arc<[SourceLine]>,
+    line_tokens: Arc<[Option<Arc<[Token]>>]>,
+    line_is_copy: Arc<[bool]>,
     evidence_lines: Option<Arc<[EvidenceLine]>>,
+}
+
+struct CopyExpansion {
+    tokens: Arc<[Token]>,
+    token_files: Arc<[(u32, Arc<str>)]>,
+    lines: Option<Arc<[SourceLine]>>,
+    expanded_line_count: usize,
+    copies: Arc<[CopyEvent]>,
+    diagnostics: Arc<[Diagnostic]>,
+    evidence_lines: Arc<[EvidenceLine]>,
+    dependencies: HashSet<String>,
+    max_entry_depth: usize,
+}
+
+fn intern_file_id(file: &Arc<str>) -> u32 {
+    static FILE_IDS: std::sync::OnceLock<RwLock<HashMap<Arc<str>, u32>>> =
+        std::sync::OnceLock::new();
+    let file_ids = FILE_IDS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(id) = file_ids.read().unwrap().get(file.as_ref()) {
+        return *id;
+    }
+    let mut file_ids = file_ids.write().unwrap();
+    let next_id = file_ids.len() as u32;
+    *file_ids.entry(file.clone()).or_insert(next_id)
+}
+
+#[derive(Default)]
+struct TokenInterner {
+    seen: HashMap<u64, Vec<TokenStr>>,
+}
+
+impl TokenInterner {
+    fn intern(&mut self, value: &str) -> TokenStr {
+        let hash = token_hash(value);
+        if let Some(bucket) = self.seen.get(&hash) {
+            if let Some(value) = bucket.iter().find(|item| item.as_str() == value) {
+                return *value;
+            }
+        }
+        let value = intern_token_str(value);
+        self.seen.entry(hash).or_default().push(value);
+        value
+    }
+}
+
+pub(crate) fn intern_token_str(value: &str) -> TokenStr {
+    static INTERNED: std::sync::OnceLock<RwLock<HashMap<u64, Vec<&'static str>>>> =
+        std::sync::OnceLock::new();
+    let interned = INTERNED.get_or_init(|| RwLock::new(HashMap::new()));
+    let hash = token_hash(value);
+    if let Some(bucket) = interned.read().unwrap().get(&hash) {
+        if let Some(value) = bucket.iter().copied().find(|item| *item == value) {
+            return TokenStr::from(value);
+        }
+    }
+    let mut interned = interned.write().unwrap();
+    let bucket = interned.entry(hash).or_default();
+    if let Some(value) = bucket.iter().copied().find(|item| *item == value) {
+        return TokenStr::from(value);
+    }
+    let value: &'static str = Box::leak(value.to_string().into_boxed_str());
+    bucket.push(value);
+    TokenStr::from(value)
+}
+
+pub(crate) fn intern_token_str_cached(value: &str) -> TokenStr {
+    thread_local! {
+        static TOKEN_MEMO: RefCell<HashMap<u64, Vec<TokenStr>>> = RefCell::new(HashMap::new());
+    }
+    let hash = token_hash(value);
+    if let Some(value) = TOKEN_MEMO.with(|memo| {
+        memo.borrow()
+            .get(&hash)
+            .and_then(|bucket| bucket.iter().copied().find(|item| item.as_str() == value))
+    }) {
+        return value;
+    }
+    let value = intern_token_str(value);
+    TOKEN_MEMO.with(|memo| {
+        memo.borrow_mut().entry(hash).or_default().push(value);
+    });
+    value
+}
+
+fn token_hash(value: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[derive(Clone, Copy)]
+struct LineSet<'a> {
+    lines: &'a [SourceLine],
+    line_tokens: Option<&'a [Option<Arc<[Token]>>]>,
+    line_is_copy: Option<&'a [bool]>,
+}
+
+impl<'a> LineSet<'a> {
+    fn plain(lines: &'a [SourceLine]) -> Self {
+        Self {
+            lines,
+            line_tokens: None,
+            line_is_copy: None,
+        }
+    }
+
+    fn cached(copy: &'a CachedCopy) -> Self {
+        Self {
+            lines: copy.lines.as_ref(),
+            line_tokens: Some(copy.line_tokens.as_ref()),
+            line_is_copy: Some(copy.line_is_copy.as_ref()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct NormalizedCopyMemoEntry {
+    with_evidence: Option<Arc<CachedCopy>>,
+    without_evidence: Option<Arc<CachedCopy>>,
+}
+
+thread_local! {
+    static NORMALIZED_COPY_MEMO: RefCell<HashMap<PathBuf, NormalizedCopyMemoEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+struct ExpansionOut {
+    lines: Vec<SourceLine>,
+    expanded_line_count: usize,
+    tokens: Vec<Token>,
+    token_files: HashMap<u32, Arc<str>>,
+    interner: TokenInterner,
+    collect_lines: bool,
+    collect_tokens: bool,
+}
+
+impl ExpansionOut {
+    fn new(collect_lines: bool) -> Self {
+        Self {
+            lines: Vec::new(),
+            expanded_line_count: 0,
+            tokens: Vec::new(),
+            token_files: HashMap::new(),
+            interner: TokenInterner::default(),
+            collect_lines,
+            collect_tokens: true,
+        }
+    }
+
+    fn lines_only() -> Self {
+        Self {
+            lines: Vec::new(),
+            expanded_line_count: 0,
+            tokens: Vec::new(),
+            token_files: HashMap::new(),
+            interner: TokenInterner::default(),
+            collect_lines: true,
+            collect_tokens: false,
+        }
+    }
+
+    fn file_id(&mut self, file: &Arc<str>) -> u32 {
+        let id = intern_file_id(file);
+        self.token_files.entry(id).or_insert_with(|| file.clone());
+        id
+    }
+
+    fn push_line(&mut self, line: &SourceLine, cached_tokens: Option<&[Token]>, file_id: u32) {
+        if self.collect_tokens {
+            if let Some(cached_tokens) = cached_tokens {
+                self.tokens.extend_from_slice(cached_tokens);
+            } else {
+                tokenize_line_into(line, file_id, &mut self.tokens, &mut self.interner);
+            }
+        }
+        self.expanded_line_count += 1;
+        if self.collect_lines {
+            self.lines.push(line.clone());
+        }
+    }
+
+    fn push_lines(&mut self, lines: Vec<SourceLine>) {
+        for line in &lines {
+            let file_id = self.file_id(&line.file);
+            self.push_line(line, None, file_id);
+        }
+    }
 }
 
 struct DirIndex {
@@ -123,20 +318,27 @@ pub fn expand_source_with_options(
         evidence_seen,
         include_evidence,
     };
-    let mut out = Vec::new();
+    let mut out = ExpansionOut::new(include_evidence);
     let copy_expand_started = Instant::now();
-    state.expand_lines(&lines, input, 0, &mut out);
+    state.expand_lines(LineSet::plain(&lines), input, 0, &mut out, true);
     if std::env::var("LEGIBLE_PROFILE").is_ok() {
+        let shared_tokens = out.tokens.iter().filter(|_| true).count();
         eprintln!(
-            "source-profile read_us={} normalize_us={} copy_expand_us={}",
+            "source-profile read_us={} normalize_us={} copy_expand_us={} lines={} tokens={} shared_tokens={}",
             read_us,
             normalize_us,
-            copy_expand_started.elapsed().as_micros()
+            copy_expand_started.elapsed().as_micros(),
+            out.expanded_line_count,
+            out.tokens.len(),
+            shared_tokens
         );
     }
 
     Ok(ExpandedSource {
-        lines: out,
+        lines: out.lines,
+        expanded_line_count: out.expanded_line_count,
+        tokens: out.tokens,
+        token_files: out.token_files,
         evidence_lines: state.evidence_lines,
         copies: state.copies,
         diagnostics: state.diagnostics,
@@ -190,6 +392,18 @@ impl<'a> ExpandState<'a> {
         path: &Path,
         include_evidence: bool,
     ) -> io::Result<Arc<CachedCopy>> {
+        if let Some(value) = NORMALIZED_COPY_MEMO.with(|memo| {
+            memo.borrow().get(path).and_then(|entry| {
+                if include_evidence {
+                    entry.with_evidence.as_ref()
+                } else {
+                    entry.without_evidence.as_ref()
+                }
+                .cloned()
+            })
+        }) {
+            return Ok(value);
+        }
         let key = self.copy_cache.canonical_key(path);
         let cache_key = (key, include_evidence);
         if let Some(value) = self
@@ -209,9 +423,31 @@ impl<'a> ExpandState<'a> {
         let format = detect_format_with_encoding(&bytes, encoding);
         let (lines, _, evidence_lines) =
             normalize_lines(&bytes, &copy_name, format, encoding, include_evidence);
+        let mut interner = TokenInterner::default();
+        let cached_file_id = lines
+            .first()
+            .map(|line| intern_file_id(&line.file))
+            .unwrap_or(0);
+        let line_is_copy = lines
+            .iter()
+            .map(|line| starts_with_copy(&line.text))
+            .collect::<Vec<_>>();
+        let line_tokens = lines
+            .iter()
+            .zip(line_is_copy.iter())
+            .map(|(line, is_copy)| {
+                if *is_copy {
+                    None
+                } else {
+                    Some(tokenize_line_cached(line, cached_file_id, &mut interner))
+                }
+            })
+            .collect::<Vec<_>>();
         let value = Arc::new(CachedCopy {
             _format: format,
             lines: Arc::from(lines),
+            line_tokens: Arc::from(line_tokens),
+            line_is_copy: Arc::from(line_is_copy),
             evidence_lines: include_evidence.then_some(Arc::from(evidence_lines)),
         });
         self.copy_cache
@@ -219,8 +455,113 @@ impl<'a> ExpandState<'a> {
             .write()
             .unwrap()
             .normalized
-            .insert(cache_key, value.clone());
+            .insert(cache_key.clone(), value.clone());
+        NORMALIZED_COPY_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            let entry = memo.entry(path.to_path_buf()).or_default();
+            if include_evidence {
+                entry.with_evidence = Some(value.clone());
+            } else {
+                entry.without_evidence = Some(value.clone());
+            }
+        });
         Ok(value)
+    }
+
+    fn expanded_copy(
+        &self,
+        copy_path: &Path,
+        copy_key: &str,
+        cached: &Arc<CachedCopy>,
+        include_evidence: bool,
+    ) -> Arc<CopyExpansion> {
+        let cache_key = (copy_key.to_string(), include_evidence);
+        if let Some(value) = self
+            .copy_cache
+            .inner
+            .read()
+            .unwrap()
+            .expanded
+            .get(&cache_key)
+            .cloned()
+        {
+            return value;
+        }
+
+        let mut state = ExpandState {
+            extra_copy_paths: self.extra_copy_paths,
+            copy_cache: self.copy_cache.clone(),
+            copies: Vec::new(),
+            diagnostics: Vec::new(),
+            stack: Vec::new(),
+            evidence_lines: Vec::new(),
+            evidence_seen: HashSet::new(),
+            include_evidence,
+        };
+        let mut out = ExpansionOut::new(include_evidence);
+        state.expand_lines(LineSet::cached(cached), copy_path, 0, &mut out, true);
+
+        let mut dependencies = HashSet::new();
+        dependencies.insert(copy_key.to_string());
+        let mut max_entry_depth = 0usize;
+        for copy in &state.copies {
+            if let Some(path) = &copy.resolved_path {
+                dependencies.insert(self.copy_cache.canonical_key(Path::new(path)));
+            }
+            if matches!(copy.status.as_str(), "resolved" | "resolved-template") {
+                max_entry_depth = max_entry_depth.max(copy.depth + 1);
+            }
+        }
+
+        let value = Arc::new(CopyExpansion {
+            tokens: Arc::from(out.tokens),
+            token_files: Arc::from(
+                out.token_files
+                    .iter()
+                    .map(|(id, file)| (*id, file.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            lines: include_evidence.then_some(Arc::from(out.lines)),
+            expanded_line_count: out.expanded_line_count,
+            copies: Arc::from(state.copies),
+            diagnostics: Arc::from(state.diagnostics),
+            evidence_lines: Arc::from(state.evidence_lines),
+            dependencies,
+            max_entry_depth,
+        });
+        self.copy_cache
+            .inner
+            .write()
+            .unwrap()
+            .expanded
+            .insert(cache_key, value.clone());
+        value
+    }
+
+    fn replay_expanded_copy(
+        &mut self,
+        expansion: &CopyExpansion,
+        root_entry_depth: usize,
+        out: &mut ExpansionOut,
+    ) {
+        for (id, file) in expansion.token_files.iter() {
+            out.token_files.entry(*id).or_insert_with(|| file.clone());
+        }
+        out.tokens.extend_from_slice(&expansion.tokens);
+        out.expanded_line_count += expansion.expanded_line_count;
+        if out.collect_lines {
+            if let Some(lines) = &expansion.lines {
+                out.lines.extend(lines.iter().cloned());
+            }
+        }
+        for copy in expansion.copies.iter() {
+            let mut copy = copy.clone();
+            copy.depth += root_entry_depth;
+            self.copies.push(copy);
+        }
+        self.diagnostics
+            .extend(expansion.diagnostics.iter().cloned());
+        self.add_evidence(&expansion.evidence_lines);
     }
 
     fn add_evidence(&mut self, lines: &Arc<[EvidenceLine]>) {
@@ -236,11 +577,17 @@ impl<'a> ExpandState<'a> {
 
     fn expand_lines(
         &mut self,
-        lines: &[SourceLine],
+        input_lines: LineSet<'_>,
         parent_path: &Path,
         depth: usize,
-        out: &mut Vec<SourceLine>,
+        out: &mut ExpansionOut,
+        allow_cached_tokens: bool,
     ) {
+        let lines = input_lines.lines;
+        let file_id = lines
+            .first()
+            .map(|line| out.file_id(&line.file))
+            .unwrap_or(0);
         if depth > 32 {
             self.diagnostics.push(Diagnostic::warn(
                 "copy-depth-limit",
@@ -257,7 +604,11 @@ impl<'a> ExpandState<'a> {
         let mut i = 0;
         while i < lines.len() {
             let line = &lines[i];
-            if starts_with_copy(&line.text) {
+            let is_copy_line = input_lines
+                .line_is_copy
+                .and_then(|flags| flags.get(i).copied())
+                .unwrap_or_else(|| starts_with_copy(&line.text));
+            if is_copy_line {
                 let mut statement = line.text.trim().to_string();
                 let origin_line = line.line;
                 while !statement.trim_end().ends_with('.') && i + 1 < lines.len() {
@@ -312,27 +663,50 @@ impl<'a> ExpandState<'a> {
                                                 self.add_evidence(copy_evidence);
                                             }
                                             if copy.replacements.is_empty() {
-                                                self.expand_lines(
-                                                    cached.lines.as_ref(),
+                                                let root_entry_depth = depth + 1;
+                                                let expansion = self.expanded_copy(
                                                     &copy_path,
-                                                    depth + 1,
-                                                    out,
+                                                    &key,
+                                                    &cached,
+                                                    self.include_evidence,
                                                 );
+                                                let context_cycle = self.stack.iter().any(|path| {
+                                                    expansion.dependencies.contains(path)
+                                                });
+                                                if !context_cycle
+                                                    && root_entry_depth + expansion.max_entry_depth
+                                                        <= 32
+                                                {
+                                                    self.replay_expanded_copy(
+                                                        &expansion,
+                                                        root_entry_depth,
+                                                        out,
+                                                    );
+                                                } else {
+                                                    self.expand_lines(
+                                                        LineSet::cached(&cached),
+                                                        &copy_path,
+                                                        root_entry_depth,
+                                                        out,
+                                                        allow_cached_tokens,
+                                                    );
+                                                }
                                             } else {
-                                                let mut expanded = Vec::new();
+                                                let mut expanded = ExpansionOut::lines_only();
                                                 self.expand_lines(
-                                                    cached.lines.as_ref(),
+                                                    LineSet::cached(&cached),
                                                     &copy_path,
                                                     depth + 1,
                                                     &mut expanded,
+                                                    false,
                                                 );
-                                                for expanded_line in &mut expanded {
+                                                for expanded_line in &mut expanded.lines {
                                                     expanded_line.text = apply_replacements(
                                                         &expanded_line.text,
                                                         &copy.replacements,
                                                     );
                                                 }
-                                                out.extend(expanded);
+                                                out.push_lines(expanded.lines);
                                             }
                                         }
                                         Err(err) => {
@@ -380,11 +754,19 @@ impl<'a> ExpandState<'a> {
                                 compact(&statement, 120)
                             ),
                         ));
-                        out.push(line.clone());
+                        out.push_line(line, None, file_id);
                     }
                 }
             } else {
-                out.push(line.clone());
+                let cached_tokens = if allow_cached_tokens {
+                    input_lines
+                        .line_tokens
+                        .and_then(|tokens| tokens.get(i))
+                        .and_then(Option::as_deref)
+                } else {
+                    None
+                };
+                out.push_line(line, cached_tokens, file_id);
             }
             i += 1;
         }
@@ -404,6 +786,20 @@ struct CopyReplacement {
 }
 
 fn starts_with_copy(text: &str) -> bool {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let mut pos = 0usize;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let trimmed = &bytes[pos..];
+        if trimmed.len() == 4 {
+            return trimmed.eq_ignore_ascii_case(b"COPY");
+        }
+        return trimmed.len() > 4
+            && trimmed[..4].eq_ignore_ascii_case(b"COPY")
+            && matches!(trimmed[4], b' ' | b'\t');
+    }
     let trimmed = text.trim_start();
     if trimmed.len() == 4 {
         return trimmed.eq_ignore_ascii_case("COPY");
@@ -997,96 +1393,464 @@ fn normalize_lines(
     (lines, physical, evidence_lines)
 }
 
+fn tokenize_line_cached(
+    line: &SourceLine,
+    file_id: u32,
+    interner: &mut TokenInterner,
+) -> Arc<[Token]> {
+    let mut tokens = Vec::new();
+    scan_line_tokens(
+        &line.text,
+        line.base_col,
+        interner,
+        |text, kind, col, first_in_line| {
+            tokens.push(Token {
+                text,
+                kind,
+                file: file_id,
+                line: line.line as u32,
+                col: col as u32,
+                first_in_line,
+            });
+        },
+    );
+    Arc::from(tokens)
+}
+
+fn tokenize_line_into(
+    line: &SourceLine,
+    file_id: u32,
+    tokens: &mut Vec<Token>,
+    interner: &mut TokenInterner,
+) {
+    scan_line_tokens(
+        &line.text,
+        line.base_col,
+        interner,
+        |text, kind, col, first_in_line| {
+            tokens.push(Token {
+                text,
+                kind,
+                file: file_id,
+                line: line.line as u32,
+                col: col as u32,
+                first_in_line,
+            });
+        },
+    );
+}
+
 pub fn tokenize(lines: &[SourceLine]) -> Vec<Token> {
     let mut tokens = Vec::new();
-    for (line_index, line) in lines.iter().enumerate() {
-        let text = line.text.as_ref();
-        let mut pos = 0usize;
-        let mut first = true;
-        while pos < text.len() {
-            let ch = text[pos..].chars().next().unwrap();
-            if ch.is_whitespace() {
-                pos += ch.len_utf8();
-                continue;
-            }
-            let col = line.base_col + pos;
-            if ch == '"' || ch == '\'' {
-                let quote = ch;
-                let mut value = String::new();
-                pos += ch.len_utf8();
-                while pos < text.len() {
-                    let c = text[pos..].chars().next().unwrap();
-                    if c == quote {
-                        let next = pos + c.len_utf8();
-                        if next < text.len() && text[next..].chars().next() == Some(quote) {
-                            value.push(quote);
-                            pos = next + c.len_utf8();
-                            continue;
-                        }
-                        pos = next;
-                        break;
-                    }
-                    value.push(c);
-                    pos += c.len_utf8();
-                }
-                tokens.push(Token {
-                    text: value,
-                    kind: TokenKind::StringLit,
-                    file: line.file.clone(),
-                    line: line.line,
-                    line_index,
-                    col,
-                    first_in_line: first,
-                });
-                first = false;
-                continue;
-            }
-
-            if ch.is_alphanumeric() || ch == '_' {
-                let start = pos;
-                let mut has_alpha = false;
-                while pos < text.len() {
-                    let c = text[pos..].chars().next().unwrap();
-                    if c.is_alphanumeric() || c == '_' || c == '-' {
-                        has_alpha |= c.is_alphabetic() || c == '_' || c == '-';
-                        pos += c.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                let word = text[start..pos].to_uppercase();
-                let kind = if has_alpha {
-                    TokenKind::Word
-                } else {
-                    TokenKind::Number
-                };
-                tokens.push(Token {
-                    text: word,
-                    kind,
-                    file: line.file.clone(),
-                    line: line.line,
-                    line_index,
-                    col,
-                    first_in_line: first,
-                });
-                first = false;
-                continue;
-            }
-
-            tokens.push(Token {
-                text: ch.to_string(),
-                kind: TokenKind::Punct,
-                file: line.file.clone(),
-                line: line.line,
-                line_index,
-                col,
-                first_in_line: first,
-            });
-            first = false;
-            pos += ch.len_utf8();
-        }
+    let mut interner = TokenInterner::default();
+    for line in lines {
+        let file_id = intern_file_id(&line.file);
+        tokenize_line_into(line, file_id, &mut tokens, &mut interner);
     }
     tokens
+}
+
+fn scan_line_tokens(
+    text: &str,
+    base_col: usize,
+    interner: &mut TokenInterner,
+    mut emit: impl FnMut(TokenStr, TokenKind, usize, bool),
+) {
+    if text.is_ascii() {
+        scan_ascii_line_tokens(text, base_col, interner, &mut emit);
+    } else {
+        scan_unicode_line_tokens(text, base_col, interner, &mut emit);
+    }
+}
+
+fn scan_ascii_line_tokens(
+    text: &str,
+    base_col: usize,
+    interner: &mut TokenInterner,
+    emit: &mut impl FnMut(TokenStr, TokenKind, usize, bool),
+) {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if byte.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        let col = base_col + pos;
+        if byte == b'"' || byte == b'\'' {
+            let quote = byte;
+            pos += 1;
+            let start = pos;
+            let mut scan = pos;
+            let mut end = bytes.len();
+            let mut doubled = false;
+            while scan < bytes.len() {
+                if bytes[scan] == quote {
+                    if scan + 1 < bytes.len() && bytes[scan + 1] == quote {
+                        doubled = true;
+                        scan += 2;
+                        continue;
+                    }
+                    end = scan;
+                    scan += 1;
+                    break;
+                }
+                scan += 1;
+            }
+            pos = scan;
+            let text = if doubled {
+                let mut value = String::with_capacity(end.saturating_sub(start));
+                let mut i = start;
+                while i < end {
+                    if bytes[i] == quote && i + 1 < end && bytes[i + 1] == quote {
+                        value.push(quote as char);
+                        i += 2;
+                    } else {
+                        value.push(bytes[i] as char);
+                        i += 1;
+                    }
+                }
+                interner.intern(&value)
+            } else {
+                interner.intern(&text[start..end])
+            };
+            emit(text, TokenKind::StringLit, col, first);
+            first = false;
+            continue;
+        }
+
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            let start = pos;
+            let mut has_alpha = false;
+            let mut has_lowercase = false;
+            while pos < bytes.len() {
+                let c = bytes[pos];
+                if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' {
+                    has_alpha |= c.is_ascii_alphabetic() || c == b'_' || c == b'-';
+                    has_lowercase |= c.is_ascii_lowercase();
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let raw = &text[start..pos];
+            let word = ascii_word(raw, has_lowercase, interner);
+            let kind = if has_alpha {
+                TokenKind::Word
+            } else {
+                TokenKind::Number
+            };
+            emit(word, kind, col, first);
+            first = false;
+            continue;
+        }
+
+        emit(ascii_punct(byte, interner), TokenKind::Punct, col, first);
+        first = false;
+        pos += 1;
+    }
+}
+
+fn scan_unicode_line_tokens(
+    text: &str,
+    base_col: usize,
+    interner: &mut TokenInterner,
+    emit: &mut impl FnMut(TokenStr, TokenKind, usize, bool),
+) {
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < text.len() {
+        let ch = text[pos..].chars().next().unwrap();
+        if ch.is_whitespace() {
+            pos += ch.len_utf8();
+            continue;
+        }
+        let col = base_col + pos;
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            let mut value = String::new();
+            pos += ch.len_utf8();
+            while pos < text.len() {
+                let c = text[pos..].chars().next().unwrap();
+                if c == quote {
+                    let next = pos + c.len_utf8();
+                    if next < text.len() && text[next..].chars().next() == Some(quote) {
+                        value.push(quote);
+                        pos = next + c.len_utf8();
+                        continue;
+                    }
+                    pos = next;
+                    break;
+                }
+                value.push(c);
+                pos += c.len_utf8();
+            }
+            emit(interner.intern(&value), TokenKind::StringLit, col, first);
+            first = false;
+            continue;
+        }
+
+        if ch.is_alphanumeric() || ch == '_' {
+            let start = pos;
+            let mut has_alpha = false;
+            while pos < text.len() {
+                let c = text[pos..].chars().next().unwrap();
+                if c.is_alphanumeric() || c == '_' || c == '-' {
+                    has_alpha |= c.is_alphabetic() || c == '_' || c == '-';
+                    pos += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let upper = text[start..pos].to_uppercase();
+            let word = static_token(&upper)
+                .map(TokenStr::from)
+                .unwrap_or_else(|| interner.intern(&upper));
+            let kind = if has_alpha {
+                TokenKind::Word
+            } else {
+                TokenKind::Number
+            };
+            emit(word, kind, col, first);
+            first = false;
+            continue;
+        }
+
+        emit(punct_char(ch, interner), TokenKind::Punct, col, first);
+        first = false;
+        pos += ch.len_utf8();
+    }
+}
+
+fn ascii_word(raw: &str, has_lowercase: bool, interner: &mut TokenInterner) -> TokenStr {
+    if !has_lowercase {
+        if let Some(word) = static_token(raw) {
+            return TokenStr::from(word);
+        }
+        return interner.intern(raw);
+    }
+    let upper = raw.to_ascii_uppercase();
+    if let Some(word) = static_token(&upper) {
+        return TokenStr::from(word);
+    }
+    interner.intern(&upper)
+}
+
+fn ascii_punct(byte: u8, interner: &mut TokenInterner) -> TokenStr {
+    let value = match byte {
+        b'!' => "!",
+        b'#' => "#",
+        b'$' => "$",
+        b'%' => "%",
+        b'&' => "&",
+        b'(' => "(",
+        b')' => ")",
+        b'*' => "*",
+        b'+' => "+",
+        b',' => ",",
+        b'-' => "-",
+        b'.' => ".",
+        b'/' => "/",
+        b':' => ":",
+        b';' => ";",
+        b'<' => "<",
+        b'=' => "=",
+        b'>' => ">",
+        b'?' => "?",
+        b'@' => "@",
+        b'[' => "[",
+        b'\\' => "\\",
+        b']' => "]",
+        b'^' => "^",
+        b'`' => "`",
+        b'{' => "{",
+        b'|' => "|",
+        b'}' => "}",
+        b'~' => "~",
+        _ => return interner.intern((byte as char).encode_utf8(&mut [0; 4])),
+    };
+    TokenStr::from(value)
+}
+
+fn punct_char(ch: char, interner: &mut TokenInterner) -> TokenStr {
+    if ch.is_ascii() {
+        ascii_punct(ch as u8, interner)
+    } else {
+        interner.intern(&ch.to_string())
+    }
+}
+
+fn static_token(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "." => ".",
+        "," => ",",
+        "(" => "(",
+        ")" => ")",
+        ":" => ":",
+        ";" => ";",
+        "MOVE" => "MOVE",
+        "TO" => "TO",
+        "PERFORM" => "PERFORM",
+        "SECTION" => "SECTION",
+        "EXIT" => "EXIT",
+        "IF" => "IF",
+        "END-IF" => "END-IF",
+        "EVALUATE" => "EVALUATE",
+        "WHEN" => "WHEN",
+        "END-EVALUATE" => "END-EVALUATE",
+        "CALL" => "CALL",
+        "USING" => "USING",
+        "PIC" => "PIC",
+        "PICTURE" => "PICTURE",
+        "VALUE" => "VALUE",
+        "REDEFINES" => "REDEFINES",
+        "SPACE" => "SPACE",
+        "SPACES" => "SPACES",
+        "ZERO" => "ZERO",
+        "ZEROES" => "ZEROES",
+        "ZEROS" => "ZEROS",
+        "GO" => "GO",
+        "THRU" => "THRU",
+        "THROUGH" => "THROUGH",
+        "IN" => "IN",
+        "OF" => "OF",
+        "INITIALIZE" => "INITIALIZE",
+        "READ" => "READ",
+        "WRITE" => "WRITE",
+        "REWRITE" => "REWRITE",
+        "DIVISION" => "DIVISION",
+        "IDENTIFICATION" => "IDENTIFICATION",
+        "DATA" => "DATA",
+        "PROCEDURE" => "PROCEDURE",
+        "PROGRAM-ID" => "PROGRAM-ID",
+        "FILLER" => "FILLER",
+        "ACCEPT" => "ACCEPT",
+        "ADD" => "ADD",
+        "ALTER" => "ALTER",
+        "CANCEL" => "CANCEL",
+        "CLOSE" => "CLOSE",
+        "COMPUTE" => "COMPUTE",
+        "CONTINUE" => "CONTINUE",
+        "DELETE" => "DELETE",
+        "DISPLAY" => "DISPLAY",
+        "DIVIDE" => "DIVIDE",
+        "ELSE" => "ELSE",
+        "END-ACCEPT" => "END-ACCEPT",
+        "END-ADD" => "END-ADD",
+        "END-CALL" => "END-CALL",
+        "END-COMPUTE" => "END-COMPUTE",
+        "END-DELETE" => "END-DELETE",
+        "END-DIVIDE" => "END-DIVIDE",
+        "END-MOVE" => "END-MOVE",
+        "END-MULTIPLY" => "END-MULTIPLY",
+        "END-PERFORM" => "END-PERFORM",
+        "END-READ" => "END-READ",
+        "END-RETURN" => "END-RETURN",
+        "END-REWRITE" => "END-REWRITE",
+        "END-SEARCH" => "END-SEARCH",
+        "END-START" => "END-START",
+        "END-STRING" => "END-STRING",
+        "END-SUBTRACT" => "END-SUBTRACT",
+        "END-UNSTRING" => "END-UNSTRING",
+        "END-WRITE" => "END-WRITE",
+        "GOBACK" => "GOBACK",
+        "INITIATE" => "INITIATE",
+        "INSPECT" => "INSPECT",
+        "MERGE" => "MERGE",
+        "MULTIPLY" => "MULTIPLY",
+        "OPEN" => "OPEN",
+        "RELEASE" => "RELEASE",
+        "RETURN" => "RETURN",
+        "SEARCH" => "SEARCH",
+        "SET" => "SET",
+        "SORT" => "SORT",
+        "START" => "START",
+        "STOP" => "STOP",
+        "STRING" => "STRING",
+        "SUBTRACT" => "SUBTRACT",
+        "UNSTRING" => "UNSTRING",
+        "WORKING-STORAGE" => "WORKING-STORAGE",
+        "LINKAGE" => "LINKAGE",
+        "COPY" => "COPY",
+        "REPLACING" => "REPLACING",
+        "BY" => "BY",
+        "EXEC" => "EXEC",
+        "END-EXEC" => "END-EXEC",
+        "SQL" => "SQL",
+        "CICS" => "CICS",
+        "HIGH-VALUE" => "HIGH-VALUE",
+        "HIGH-VALUES" => "HIGH-VALUES",
+        "LOW-VALUE" => "LOW-VALUE",
+        "LOW-VALUES" => "LOW-VALUES",
+        "QUOTE" => "QUOTE",
+        "QUOTES" => "QUOTES",
+        "DEPENDING" => "DEPENDING",
+        "ON" => "ON",
+        "VARYING" => "VARYING",
+        "UNTIL" => "UNTIL",
+        "TIMES" => "TIMES",
+        "WITH" => "WITH",
+        "END" => "END",
+        "DECLARATIVES" => "DECLARATIVES",
+        "RUN" => "RUN",
+        "PROGRAM" => "PROGRAM",
+        "01" => "01",
+        "02" => "02",
+        "03" => "03",
+        "04" => "04",
+        "05" => "05",
+        "06" => "06",
+        "07" => "07",
+        "08" => "08",
+        "09" => "09",
+        "10" => "10",
+        "11" => "11",
+        "12" => "12",
+        "13" => "13",
+        "14" => "14",
+        "15" => "15",
+        "16" => "16",
+        "17" => "17",
+        "18" => "18",
+        "19" => "19",
+        "20" => "20",
+        "21" => "21",
+        "22" => "22",
+        "23" => "23",
+        "24" => "24",
+        "25" => "25",
+        "26" => "26",
+        "27" => "27",
+        "28" => "28",
+        "29" => "29",
+        "30" => "30",
+        "31" => "31",
+        "32" => "32",
+        "33" => "33",
+        "34" => "34",
+        "35" => "35",
+        "36" => "36",
+        "37" => "37",
+        "38" => "38",
+        "39" => "39",
+        "40" => "40",
+        "41" => "41",
+        "42" => "42",
+        "43" => "43",
+        "44" => "44",
+        "45" => "45",
+        "46" => "46",
+        "47" => "47",
+        "48" => "48",
+        "49" => "49",
+        "66" => "66",
+        "77" => "77",
+        "78" => "78",
+        "88" => "88",
+        _ => return None,
+    })
 }
 
 fn compact(input: &str, max: usize) -> String {

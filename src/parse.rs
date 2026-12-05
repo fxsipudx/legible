@@ -2,12 +2,14 @@ use crate::model::{
     DataItem, Diagnostic, ExpandedSource, ExternalCall, Flow, ProcKind, ProcNode, ProcRef, Program,
     RefKind, SourceFormat, Token, TokenKind,
 };
-use crate::source;
+use crate::source::intern_token_str_cached;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
-    let tokens = source::tokenize(&expanded.lines);
+pub fn analyze(mut expanded: ExpandedSource, input_path: PathBuf) -> Program {
+    let tokens = std::mem::take(&mut expanded.tokens);
+    let token_files = std::mem::take(&mut expanded.token_files);
     let mut diagnostics = expanded.diagnostics.clone();
 
     let id_pos = find_division(&tokens, "IDENTIFICATION");
@@ -17,15 +19,16 @@ pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
         .and_then(|pos| find_program_id(&tokens, pos))
         .unwrap_or_else(|| "UNKNOWN".to_string());
 
-    let mut by_line = vec![Vec::new(); expanded.lines.len()];
-    for (index, token) in tokens.iter().enumerate() {
-        by_line[token.line_index].push(index);
-    }
-
-    let data_items = parse_data_items(&expanded.lines, &tokens, &by_line, data_pos, proc_pos);
+    let data_items = parse_data_items(&tokens, &token_files, data_pos, proc_pos);
 
     let mut procedures = if let Some(proc_pos) = proc_pos {
-        parse_procedures(&tokens, proc_pos, expanded.source_format, &mut diagnostics)
+        parse_procedures(
+            &tokens,
+            proc_pos,
+            expanded.source_format,
+            &mut diagnostics,
+            &token_files,
+        )
     } else {
         diagnostics.push(Diagnostic::warn(
             "missing-procedure-division",
@@ -45,7 +48,7 @@ pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
         path: input_path,
         source_format: expanded.source_format,
         physical_lines: expanded.physical_lines,
-        expanded_lines: expanded.lines.len(),
+        expanded_lines: expanded.expanded_line_count,
         bytes: expanded.bytes,
         copies: expanded.copies,
         data_items,
@@ -53,6 +56,10 @@ pub fn analyze(expanded: ExpandedSource, input_path: PathBuf) -> Program {
         diagnostics,
         elapsed_us: 0,
     }
+}
+
+fn token_file<'a>(files: &'a HashMap<u32, Arc<str>>, token: &Token) -> &'a str {
+    files[&token.file].as_ref()
 }
 
 fn find_division(tokens: &[Token], name: &str) -> Option<usize> {
@@ -69,7 +76,7 @@ fn find_program_id(tokens: &[Token], id_pos: usize) -> Option<String> {
                 j += 1;
             }
             if j < tokens.len() && matches!(tokens[j].kind, TokenKind::Word | TokenKind::Number) {
-                return Some(tokens[j].text.clone());
+                return Some(tokens[j].text.to_string());
             }
         }
     }
@@ -77,90 +84,95 @@ fn find_program_id(tokens: &[Token], id_pos: usize) -> Option<String> {
 }
 
 fn parse_data_items(
-    lines: &[crate::model::SourceLine],
     tokens: &[Token],
-    by_line: &[Vec<usize>],
+    files: &HashMap<u32, Arc<str>>,
     data_pos: Option<usize>,
     proc_pos: Option<usize>,
 ) -> Vec<DataItem> {
     let Some(data_pos) = data_pos else {
         return Vec::new();
     };
-    let start_line = tokens[data_pos].line_index;
-    let end_line = proc_pos
-        .map(|pos| tokens[pos].line_index)
-        .unwrap_or(lines.len());
+    if proc_pos.is_some_and(|pos| pos <= data_pos) {
+        return Vec::new();
+    }
+
     let mut out = Vec::new();
-    let mut stack: Vec<(u8, String)> = Vec::new();
+    let mut stack: Vec<(u8, crate::model::TokenStr)> = Vec::new();
 
-    for line_index in (start_line + 1)..end_line.min(lines.len()) {
-        let indices = &by_line[line_index];
-        if indices.len() < 2 {
-            continue;
+    let mut line_start = data_pos + 1;
+    while line_start < tokens.len() && !tokens[line_start].first_in_line {
+        line_start += 1;
+    }
+
+    while line_start < tokens.len() {
+        let mut line_end = line_start + 1;
+        while line_end < tokens.len() && !tokens[line_end].first_in_line {
+            line_end += 1;
         }
-        let level_token = &tokens[indices[0]];
-        if level_token.kind != TokenKind::Number || !level_token.first_in_line {
-            continue;
-        }
-        let Ok(level_num) = level_token.text.parse::<u8>() else {
-            continue;
-        };
-        if !(1..=49).contains(&level_num) && ![66, 77, 78, 88].contains(&level_num) {
-            continue;
-        }
-        let name_token = &tokens[indices[1]];
-        if !matches!(name_token.kind, TokenKind::Word | TokenKind::Number) {
-            continue;
-        }
-        if matches!(
-            name_token.text.as_str(),
-            "REDEFINES" | "PIC" | "PICTURE" | "VALUE"
-        ) {
-            continue;
+        if proc_pos.is_some_and(|pos| (line_start..line_end).contains(&pos)) {
+            break;
         }
 
-        while stack
-            .last()
-            .is_some_and(|(parent_level, _)| *parent_level >= level_num)
-        {
-            stack.pop();
-        }
-        let parent = stack.last().map(|(_, name)| name.clone());
-        let name = if name_token.text == "FILLER" {
-            format!("FILLER@{}", name_token.line)
-        } else {
-            name_token.text.clone()
-        };
+        let line_tokens = &tokens[line_start..line_end];
+        if line_tokens.len() >= 2 {
+            let level_token = &line_tokens[0];
+            if level_token.kind == TokenKind::Number && level_token.first_in_line {
+                if let Ok(level_num) = level_token.text.parse::<u8>() {
+                    if (1..=49).contains(&level_num) || [66, 77, 78, 88].contains(&level_num) {
+                        let name_token = &line_tokens[1];
+                        if matches!(name_token.kind, TokenKind::Word | TokenKind::Number)
+                            && !matches!(
+                                name_token.text.as_str(),
+                                "REDEFINES" | "PIC" | "PICTURE" | "VALUE"
+                            )
+                        {
+                            while stack
+                                .last()
+                                .is_some_and(|(parent_level, _)| *parent_level >= level_num)
+                            {
+                                stack.pop();
+                            }
+                            let parent = stack.last().map(|(_, name)| *name);
+                            let name = if name_token.text == "FILLER" {
+                                intern_token_str_cached(&format!("FILLER@{}", name_token.line))
+                            } else {
+                                name_token.text
+                            };
 
-        let mut pic = None;
-        for pos in 2..indices.len() {
-            let token = &tokens[indices[pos]];
-            if token.text == "PIC" || token.text == "PICTURE" {
-                let mut parts = Vec::new();
-                for next in indices.iter().skip(pos + 1) {
-                    if tokens[*next].text == "." {
-                        break;
+                            let mut pic = None;
+                            for (token_pos, token) in line_tokens.iter().enumerate().skip(2) {
+                                if token.text == "PIC" || token.text == "PICTURE" {
+                                    let mut parts = Vec::new();
+                                    for next in line_tokens.iter().skip(token_pos + 1) {
+                                        if next.text == "." {
+                                            break;
+                                        }
+                                        parts.push(next.text.as_str());
+                                    }
+                                    if !parts.is_empty() {
+                                        pic = Some(intern_token_str_cached(&parts.concat()));
+                                    }
+                                    break;
+                                }
+                            }
+
+                            out.push(DataItem {
+                                name: name.clone(),
+                                level: level_num,
+                                file: token_file(files, name_token).to_string(),
+                                line: name_token.line as usize,
+                                parent,
+                                pic,
+                            });
+                            if level_num != 88 {
+                                stack.push((level_num, name));
+                            }
+                        }
                     }
-                    parts.push(tokens[*next].text.clone());
                 }
-                if !parts.is_empty() {
-                    pic = Some(parts.join(""));
-                }
-                break;
             }
         }
-
-        out.push(DataItem {
-            name: name.clone(),
-            level: level_num,
-            file: name_token.file.as_ref().to_string(),
-            line: name_token.line,
-            parent,
-            pic,
-        });
-        if level_num != 88 {
-            stack.push((level_num, name));
-        }
+        line_start = line_end;
     }
     out
 }
@@ -170,6 +182,7 @@ fn parse_procedures(
     proc_pos: usize,
     format: SourceFormat,
     diagnostics: &mut Vec<Diagnostic>,
+    files: &HashMap<u32, Arc<str>>,
 ) -> Vec<ProcNode> {
     let mut nodes = Vec::new();
     let mut current_section: Option<String> = None;
@@ -203,15 +216,15 @@ fn parse_procedures(
             continue;
         }
 
-        let name = token.text.clone();
+        let name = token.text.to_string();
         if kind == ProcKind::Section {
             current_section = Some(name.clone());
         }
         if has_confusable_numeric_prefix(&name) {
             diagnostics.push(Diagnostic::warn(
                 "confusable-procedure-name",
-                &token.file,
-                token.line,
+                token_file(files, token),
+                token.line as usize,
                 Some(name.clone()),
                 format!("procedure name {name} has a numeric prefix containing letters that are easy to confuse with digits"),
             ));
@@ -219,8 +232,8 @@ fn parse_procedures(
         nodes.push(ProcNode {
             name,
             kind,
-            file: token.file.as_ref().to_string(),
-            line: token.line,
+            file: token_file(files, token).to_string(),
+            line: token.line as usize,
             order: 0,
             start_token: i,
             section: if kind == ProcKind::Paragraph {
@@ -240,7 +253,7 @@ fn parse_procedures(
     for (order, node) in nodes.iter_mut().enumerate() {
         node.order = order;
     }
-    scan_procedure_statements(tokens, proc_pos, &mut nodes, diagnostics);
+    scan_procedure_statements(tokens, proc_pos, &mut nodes, diagnostics, files);
     nodes
 }
 
@@ -249,6 +262,7 @@ fn scan_procedure_statements(
     proc_pos: usize,
     nodes: &mut [ProcNode],
     diagnostics: &mut Vec<Diagnostic>,
+    files: &HashMap<u32, Arc<str>>,
 ) {
     let mut starts = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -296,6 +310,7 @@ fn scan_procedure_statements(
                     nodes,
                     diagnostics,
                     &mut reported_exec_sql,
+                    files,
                 );
                 i = if end_exec < tokens.len() {
                     end_exec + 1
@@ -319,8 +334,8 @@ fn scan_procedure_statements(
                                 target,
                                 qualifier,
                                 thru_target: thru,
-                                file: tokens[i].file.as_ref().to_string(),
-                                line: tokens[i].line,
+                                file: token_file(files, &tokens[i]).to_string(),
+                                line: tokens[i].line as usize,
                             });
                         }
                     }
@@ -333,8 +348,8 @@ fn scan_procedure_statements(
                                 target,
                                 qualifier,
                                 thru_target: None,
-                                file: tokens[i].file.as_ref().to_string(),
-                                line: tokens[i].line,
+                                file: token_file(files, &tokens[i]).to_string(),
+                                line: tokens[i].line as usize,
                             });
                         }
                         if !depending && conditional_depth == 0 {
@@ -346,18 +361,18 @@ fn scan_procedure_statements(
                     if let Some(target) = parse_call_target(tokens, i) {
                         nodes[node_index].calls.push(ExternalCall {
                             target,
-                            file: tokens[i].file.as_ref().to_string(),
-                            line: tokens[i].line,
+                            file: token_file(files, &tokens[i]).to_string(),
+                            line: tokens[i].line as usize,
                         });
                     }
                 }
                 "MOVE" => {
-                    if let Some(flow) = parse_move(tokens, i) {
+                    if let Some(flow) = parse_move(tokens, i, files) {
                         nodes[node_index].flows.push(flow);
                     }
                 }
                 "INITIALIZE" => {
-                    if let Some(flow) = parse_initialize(tokens, i) {
+                    if let Some(flow) = parse_initialize(tokens, i, files) {
                         nodes[node_index].flows.push(flow);
                     }
                 }
@@ -367,8 +382,8 @@ fn scan_procedure_statements(
                             op: "READ".into(),
                             reads: vec![format!("file:{target}")],
                             writes: Vec::new(),
-                            file: tokens[i].file.as_ref().to_string(),
-                            line: tokens[i].line,
+                            file: token_file(files, &tokens[i]).to_string(),
+                            line: tokens[i].line as usize,
                         });
                     }
                 }
@@ -378,16 +393,16 @@ fn scan_procedure_statements(
                             op: upper.to_string(),
                             reads: vec![target],
                             writes: vec!["external-file".into()],
-                            file: tokens[i].file.as_ref().to_string(),
-                            line: tokens[i].line,
+                            file: token_file(files, &tokens[i]).to_string(),
+                            line: tokens[i].line as usize,
                         });
                     }
                 }
                 "ALTER" => {
                     diagnostics.push(Diagnostic::warn(
                         "alter-present",
-                        &tokens[i].file,
-                        tokens[i].line,
+                        token_file(files, &tokens[i]),
+                        tokens[i].line as usize,
                         None,
                         "ALTER present; deterministic reachability is conservative around altered GO TO".into(),
                     ));
@@ -432,6 +447,7 @@ fn handle_exec_block(
     nodes: &mut [ProcNode],
     diagnostics: &mut Vec<Diagnostic>,
     reported_exec_sql: &mut HashSet<usize>,
+    files: &HashMap<u32, Arc<str>>,
 ) {
     if exec + 1 >= end_exec {
         return;
@@ -441,14 +457,22 @@ fn handle_exec_block(
             if reported_exec_sql.insert(node_index) {
                 diagnostics.push(Diagnostic::warn(
                     "exec-sql-opaque",
-                    &tokens[exec].file,
-                    tokens[exec].line,
+                    token_file(files, &tokens[exec]),
+                    tokens[exec].line as usize,
                     None,
                     "EXEC SQL block treated as opaque in v0".into(),
                 ));
             }
         }
-        "CICS" => handle_cics_block(tokens, exec, end_exec, node_index, conditional_depth, nodes),
+        "CICS" => handle_cics_block(
+            tokens,
+            exec,
+            end_exec,
+            node_index,
+            conditional_depth,
+            nodes,
+            files,
+        ),
         _ => {}
     }
 }
@@ -460,6 +484,7 @@ fn handle_cics_block(
     node_index: usize,
     conditional_depth: i32,
     nodes: &mut [ProcNode],
+    files: &HashMap<u32, Arc<str>>,
 ) {
     if exec + 2 >= end_exec {
         return;
@@ -471,8 +496,8 @@ fn handle_cics_block(
                 if let Some(target) = external_target(value) {
                     nodes[node_index].calls.push(ExternalCall {
                         target,
-                        file: tokens[exec].file.as_ref().to_string(),
-                        line: tokens[exec].line,
+                        file: token_file(files, &tokens[exec]).to_string(),
+                        line: tokens[exec].line as usize,
                     });
                 }
             }
@@ -498,7 +523,14 @@ fn handle_cics_block(
                             && is_name_token(&tokens[scan + 2])
                             && tokens[scan + 3].text == ")"
                         {
-                            push_exec_goto(nodes, node_index, tokens, exec, &tokens[scan + 2]);
+                            push_exec_goto(
+                                nodes,
+                                node_index,
+                                tokens,
+                                exec,
+                                &tokens[scan + 2],
+                                files,
+                            );
                         }
                         scan += 1;
                     }
@@ -513,14 +545,14 @@ fn handle_cics_block(
                             let value = &tokens[scan + 2];
                             match tokens[scan].text.as_str() {
                                 "LABEL" if is_name_token(value) => {
-                                    push_exec_goto(nodes, node_index, tokens, exec, value);
+                                    push_exec_goto(nodes, node_index, tokens, exec, value, files);
                                 }
                                 "PROGRAM" => {
                                     if let Some(target) = external_target(value) {
                                         nodes[node_index].calls.push(ExternalCall {
                                             target,
-                                            file: tokens[exec].file.as_ref().to_string(),
-                                            line: tokens[exec].line,
+                                            file: token_file(files, &tokens[exec]).to_string(),
+                                            line: tokens[exec].line as usize,
                                         });
                                     }
                                 }
@@ -543,14 +575,15 @@ fn push_exec_goto(
     tokens: &[Token],
     exec: usize,
     target: &Token,
+    files: &HashMap<u32, Arc<str>>,
 ) {
     nodes[node_index].refs.push(ProcRef {
         kind: RefKind::Goto,
-        target: target.text.clone(),
+        target: target.text.to_string(),
         qualifier: None,
         thru_target: None,
-        file: tokens[exec].file.as_ref().to_string(),
-        line: tokens[exec].line,
+        file: token_file(files, &tokens[exec]).to_string(),
+        line: tokens[exec].line as usize,
     });
 }
 
@@ -576,7 +609,7 @@ fn parenthesized_option<'a>(
 
 fn external_target(token: &Token) -> Option<String> {
     match token.kind {
-        TokenKind::StringLit => Some(token.text.clone()),
+        TokenKind::StringLit => Some(token.text.to_string()),
         TokenKind::Word | TokenKind::Number => Some(format!("variable:{}", token.text)),
         TokenKind::Punct => None,
     }
@@ -599,13 +632,13 @@ fn parse_perform_target(
     if tokens[j].kind == TokenKind::Number && next_upper(tokens, j) == Some("TIMES") {
         return None;
     }
-    let target = tokens[j].text.clone();
+    let target = tokens[j].text.to_string();
     let (qualifier, scan_start) = parse_qualifier(tokens, j + 1);
     let mut thru = None;
     for k in scan_start..tokens.len().min(scan_start + 4) {
         if tokens[k].text == "THRU" || tokens[k].text == "THROUGH" {
             if k + 1 < tokens.len() && is_name_token(&tokens[k + 1]) {
-                thru = Some(tokens[k + 1].text.clone());
+                thru = Some(tokens[k + 1].text.to_string());
             }
             break;
         }
@@ -637,7 +670,7 @@ fn parse_goto_targets(tokens: &[Token], i: usize) -> Option<(Vec<(String, Option
             j += 1;
             continue;
         }
-        let target = tokens[j].text.clone();
+        let target = tokens[j].text.to_string();
         let (qualifier, scan_start) = parse_qualifier(tokens, j + 1);
         targets.push((target, qualifier));
         j = scan_start.min(depending);
@@ -668,7 +701,7 @@ fn parse_qualifier(tokens: &[Token], index: usize) -> (Option<String>, usize) {
         && matches!(tokens[index].text.as_str(), "IN" | "OF")
         && is_name_token(&tokens[index + 1])
     {
-        (Some(tokens[index + 1].text.clone()), index + 2)
+        (Some(tokens[index + 1].text.to_string()), index + 2)
     } else {
         (None, index)
     }
@@ -680,7 +713,7 @@ fn parse_call_target(tokens: &[Token], i: usize) -> Option<String> {
         return None;
     }
     match tokens[j].kind {
-        TokenKind::StringLit => Some(tokens[j].text.clone()),
+        TokenKind::StringLit => Some(tokens[j].text.to_string()),
         TokenKind::Word | TokenKind::Number => Some(format!("variable:{}", tokens[j].text)),
         TokenKind::Punct => None,
     }
@@ -688,13 +721,13 @@ fn parse_call_target(tokens: &[Token], i: usize) -> Option<String> {
 
 fn adjacent_name(tokens: &[Token], j: usize) -> Option<String> {
     if j < tokens.len() && is_name_token(&tokens[j]) {
-        Some(tokens[j].text.clone())
+        Some(tokens[j].text.to_string())
     } else {
         None
     }
 }
 
-fn parse_move(tokens: &[Token], i: usize) -> Option<Flow> {
+fn parse_move(tokens: &[Token], i: usize, files: &HashMap<u32, Arc<str>>) -> Option<Flow> {
     let j = i + 1;
     if j >= tokens.len() || tokens[j].text == "." {
         return None;
@@ -740,7 +773,7 @@ fn parse_move(tokens: &[Token], i: usize) -> Option<Flow> {
         if matches!(token.kind, TokenKind::Word | TokenKind::Number)
             && !matches!(token.text.as_str(), "OF" | "IN" | ",")
         {
-            writes.push(token.text.clone());
+            writes.push(token.text.to_string());
         }
         scan += 1;
     }
@@ -751,12 +784,12 @@ fn parse_move(tokens: &[Token], i: usize) -> Option<Flow> {
         op: "MOVE".into(),
         reads: vec![source],
         writes,
-        file: tokens[i].file.as_ref().to_string(),
-        line: tokens[i].line,
+        file: token_file(files, &tokens[i]).to_string(),
+        line: tokens[i].line as usize,
     })
 }
 
-fn parse_initialize(tokens: &[Token], i: usize) -> Option<Flow> {
+fn parse_initialize(tokens: &[Token], i: usize, files: &HashMap<u32, Arc<str>>) -> Option<Flow> {
     let mut writes = Vec::new();
     let mut scan = i + 1;
     while scan < tokens.len() && scan < i + 40 {
@@ -770,7 +803,7 @@ fn parse_initialize(tokens: &[Token], i: usize) -> Option<Flow> {
                 "REPLACING" | "ALPHABETIC" | "ALPHANUMERIC" | "NUMERIC" | "DATA"
             )
         {
-            writes.push(token.text.clone());
+            writes.push(token.text.to_string());
         }
         scan += 1;
     }
@@ -781,8 +814,8 @@ fn parse_initialize(tokens: &[Token], i: usize) -> Option<Flow> {
             op: "INITIALIZE".into(),
             reads: Vec::new(),
             writes,
-            file: tokens[i].file.as_ref().to_string(),
-            line: tokens[i].line,
+            file: token_file(files, &tokens[i]).to_string(),
+            line: tokens[i].line as usize,
         })
     }
 }
@@ -795,10 +828,10 @@ fn operand_name(token: &Token) -> String {
             if is_figurative_constant(&token.text) {
                 format!("constant:{}", token.text)
             } else {
-                token.text.clone()
+                token.text.to_string()
             }
         }
-        TokenKind::Punct => token.text.clone(),
+        TokenKind::Punct => token.text.to_string(),
     }
 }
 
