@@ -79,6 +79,84 @@ Interpretation:
 
 The main product lesson is narrower but real: Legible's current value appears when the program is large enough that mechanical structure retrieval replaces agent search and rereading. It does not help when the whole program is trivially inspectable. The next experiment should use harder tasks/programs that avoid the accuracy ceiling, more replicates, and skill/prompt variants that measure whether agents can trust correct deterministic slices without unnecessary raw-source verification.
 
+## v2 agent benchmark: large-program Devin screen
+
+Benchmark v2 was frozen as a separate experiment in `bench/PREREGISTRATION_V2.md` before any v2 scoring session. It used three larger ORCA programs (`ORCGKT01`, `ORCGKT02`, `ORCGS02`), 19 independently audited structural tasks, three conditions, and three replicates: 27 valid Devin CLI sessions in total. The runner, exact model, isolation, network restrictions, and audit mechanism were the same as v1: Devin CLI `3000.16.16`, requested model `swe-2-1-medium`, served model annotations SWE-2.1 Medium/`swe-2-1-medium`. Sanitized aggregates are at `bench/results/2026-12-05-devin-swe-2-1-medium-v2/`; verbose ATIF transcripts remain local.
+
+One operational caveat is recorded in the aggregate `attempt` fields: 16 first-pass sessions were accidentally interrupted externally before completion. They were treated as infrastructure failures under the preregistration, excluded before score analysis, and rerun. The final valid set has 27/27 parseable answers, 27/27 exit-status-zero sessions, and zero automated security-audit findings for web use, network shell commands, denied-root references, or parent-directory traversal. Because retries were clustered later in time, time/service drift is a larger limitation than in v1.
+
+### Registered result
+
+| condition | mean accuracy | mean input tokens | input-token ratio vs raw |
+|---|---:|---:|---:|
+| raw | 0.990741 | 1,306,314 | 1.000 |
+| full | 1.000000 | 600,942 | 0.460 |
+| select | 1.000000 | 595,562 | 0.456 |
+
+The preregistered strong-support rule still did **not** pass:
+
+- select-minus-raw accuracy gain: `+0.009259`, below the required `+0.10`
+- select/raw input-token ratio: `0.455910`, passing the required `<=0.70`
+- therefore `strong_select_support=false`
+
+The cost side is now much stronger than in v1: these were all large programs, and selective retrieval used about **54.4% fewer cumulative input tokens than raw**. But the accuracy side remained at ceiling, so v2 still does not prove an accuracy improvement.
+
+Per-program means:
+
+| program | raw accuracy | full accuracy | select accuracy | raw input | full input | select input | select/raw |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ORCGKT01 | 1.000 | 1.000 | 1.000 | 1,416,650 | 563,490 | 600,005 | 0.424 |
+| ORCGKT02 | 0.972 | 1.000 | 1.000 | 1,114,392 | 634,460 | 570,888 | 0.512 |
+| ORCGS02 | 1.000 | 1.000 | 1.000 | 1,387,899 | 604,875 | 615,793 | 0.444 |
+
+### The accuracy ceiling was worse than the score suggests
+
+There was only one imperfect scored run: `ORCGKT02/raw/rep1`, 22/24. It lost both points on `kt02_duplicate_paragraphs`. Inspection showed that the agent found the factually correct duplicate names, sections, and lines, but emitted the nested key `containing_section` instead of the oracle key `section`.
+
+That is a benchmark design flaw, not evidence of a structural reasoning error. The prompt said “containing section” but did not explicitly state that the nested JSON key had to be exactly `section`; Legible-oriented conditions were more likely to use `section` because that is the extractor's field name. Under the frozen preregistered scoring the zero stands and must be reported, but post-hoc inspection means the tiny raw accuracy deficit should not be interpreted as evidence that raw structurally misunderstood the program. In substance, v2 still hit the accuracy ceiling.
+
+A v3 oracle must specify nested object keys exactly and include schema-compliance probes independent of structural correctness.
+
+### Full artifacts are already an active competitor
+
+Select was not materially better than full:
+
+| ratio | full/raw | select/raw | select/full |
+|---|---:|---:|---:|
+| cumulative input tokens | 0.460 | 0.456 | 0.991 |
+| noncached input tokens | 0.541 | 0.852 | 1.574 |
+| output tokens | 0.433 | 0.499 | 1.153 |
+| model steps | 0.766 | 0.689 | 0.900 |
+| wall seconds | 0.352 | 0.421 | 1.196 |
+
+This confirms the v1 methodological concern: a full artifact in the workspace is not “stuff the whole artifact into context.” Agents grep/search it selectively. Consequently the full artifact already behaves like a local structural database. The current `--select` interface is validated as a way to produce focused facts, but this experiment provides **no evidence that it is superior to simply supplying the searchable full artifact** in a Devin-style harness.
+
+The noncached-input sensitivity is especially important. Select had the lowest cumulative input tokens when cached prompt tokens were included, but its noncached input tokens were only about 15% lower than raw and were 57% higher than full. Prompt caching, repeated fixtures, and tool-output cache behavior therefore matter a lot. The input-token result is real as a registered context-burden endpoint, but it should not be read as an equally large monetary or unique-information reduction.
+
+### Access-pattern observations
+
+Access patterns were consistent with the assigned conditions:
+
+- `legible_used=true` in 9/9 select runs.
+- `artifact_opened=true` in 9/9 full runs.
+- neither artifact nor Legible use appeared in raw runs.
+
+Across the nine select runs, agents invoked Legible roughly ten times per run on average, using `summary`, `procedures`, `proc:*`, `callers:*`, `calls`, `copies`, `diagnostics`, and `flow:MCP-FUNC`. However, they still performed many targeted raw-source verification commands. Heuristic transcript counting suggests select/full agents used substantially fewer source-scanning commands than raw agents, but select did not eliminate redundant verification. A more opinionated Legible skill or richer extraction coverage remains worth testing, provided it does not encourage blind trust beyond Legible's documented semantics.
+
+### v2 conclusion
+
+The strongest supported claim is now narrower and more useful:
+
+> On large fixed-format ORCA programs, giving a Devin-style agent access to deterministic structure — either as a grep-able full artifact or through Legible selectors — preserved perfect scored accuracy while roughly halving cumulative prompt/input tokens relative to raw-source exploration in this benchmark.
+
+The experiment does **not** support the stronger claims that:
+
+1. Legible improves accuracy, because raw was also at ceiling aside from the schema artifact;
+2. selector-based retrieval is better than a full searchable artifact, because their accuracy and cumulative input tokens were essentially identical;
+3. the input-token reduction is entirely unique information or monetary cost, because cached-token behavior dominates the cumulative-input measure.
+
+The next benchmark should not merely make programs larger. It needs unambiguous nested schemas, tasks that distinguish factual reasoning from formatting compliance, less cache-sensitive cost measurements, and harder negative/unknown cases where raw agents are more likely to hallucinate. It should also compare “full artifact” and “selectors” as product variants rather than assuming selectors are obviously superior.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:
@@ -184,7 +262,7 @@ Completed in v1: selective `--select` queries, compact query-specific file table
 
 Highest-value remaining work:
 
-- Build benchmark v2 from the completed Devin screen: choose harder/larger tasks that avoid the accuracy ceiling, increase replicates enough to estimate variance, preserve transcript/security auditing, and test whether a more opinionated Legible skill can reduce redundant raw-source verification without increasing hallucination.
+- Design benchmark v3 from the completed large-program screen: remove nested-schema ambiguity, use tasks that separate structural correctness from formatting compliance, measure cache-sensitive cost more directly, and test whether a more opinionated Legible skill can reduce redundant raw-source verification without increasing hallucination.
 - Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.
 - Parse ORCA build metadata enough to generate or ingest `MCPAREA` provenance as explicit evidence.
 - Add explicit `--encoding` configuration for cases heuristic detection cannot settle, especially EBCDIC/CP930-family input.

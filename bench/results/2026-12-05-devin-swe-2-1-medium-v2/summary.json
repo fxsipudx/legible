@@ -1,0 +1,1940 @@
+{
+  "rows": [
+    {
+      "program": "ORCGKT01",
+      "condition": "full",
+      "replicate": 1,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 726416,
+      "output_tokens": 8518,
+      "cached_tokens": 679328,
+      "noncached_input_tokens": 47088,
+      "total_steps": 30,
+      "elapsed_seconds": 188.43373203277588,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "088967a28a83e5b2f7f9367cc7c88629e2068bf4eb3d70aeb0bbcd7a02627868",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "raw",
+      "replicate": 1,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1407661,
+      "output_tokens": 19145,
+      "cached_tokens": 1330816,
+      "noncached_input_tokens": 76845,
+      "total_steps": 39,
+      "elapsed_seconds": 641.7941789627075,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "answer.json",
+        "src/ORCGKT01.CBL"
+      ],
+      "atif_sha256": "1ba52eed170caff034283f6eb7e9ecf1286a6d73d11788ab7ced8402ef1027eb",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "select",
+      "replicate": 1,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 629467,
+      "output_tokens": 8292,
+      "cached_tokens": 554496,
+      "noncached_input_tokens": 74971,
+      "total_steps": 27,
+      "elapsed_seconds": 248.84852981567383,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "792f2bdea1c6fe02d5ed856402eb8cf30e84263b34983bfb6a325211444b1fa9",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "full",
+      "replicate": 1,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 530861,
+      "output_tokens": 6501,
+      "cached_tokens": 492704,
+      "noncached_input_tokens": 38157,
+      "total_steps": 29,
+      "elapsed_seconds": 66.99400329589844,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "bf8acfc8a65764e56086fce5324d6c454e30828536fc4526a358ec024c5b15cf",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "raw",
+      "replicate": 1,
+      "earned": 22.0,
+      "possible": 24,
+      "normalized": 0.9166666666666666,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 851672,
+      "output_tokens": 10879,
+      "cached_tokens": 721408,
+      "noncached_input_tokens": 130264,
+      "total_steps": 31,
+      "elapsed_seconds": 343.54237508773804,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "src/ORCGKT02.CBL"
+      ],
+      "atif_sha256": "ed80dac78f33e96a984ffe7e1b2953238020385c26a0fae74c2ad932832bf686",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "select",
+      "replicate": 1,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 510345,
+      "output_tokens": 7365,
+      "cached_tokens": 468032,
+      "noncached_input_tokens": 42313,
+      "total_steps": 27,
+      "elapsed_seconds": 149.35465502738953,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "a033d20746f0d8a6b484ee6fb60d5384f25b047c8f5eabfc7623646dca45843d",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "full",
+      "replicate": 1,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 647375,
+      "output_tokens": 10702,
+      "cached_tokens": 604160,
+      "noncached_input_tokens": 43215,
+      "total_steps": 33,
+      "elapsed_seconds": 304.0143737792969,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "83986bc6bead90c3c7ed23a33abfe544a1d46df07b2be6acdff1d58a1337dc6d",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "raw",
+      "replicate": 1,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1034158,
+      "output_tokens": 16127,
+      "cached_tokens": 970304,
+      "noncached_input_tokens": 63854,
+      "total_steps": 35,
+      "elapsed_seconds": 385.60389709472656,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "src/ORCGS02.CBL"
+      ],
+      "atif_sha256": "5bdbef06a66f584fbe706bebb0ab5dd159fe171e54a4aa700db7384e98990b1e",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "select",
+      "replicate": 1,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 485182,
+      "output_tokens": 7470,
+      "cached_tokens": 415744,
+      "noncached_input_tokens": 69438,
+      "total_steps": 24,
+      "elapsed_seconds": 172.99252700805664,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "4de1a6ca9ec7b1fd2d98a6c9e60b50d4856f2c3c67675a8c7cb4005087285db4",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "full",
+      "replicate": 2,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 459884,
+      "output_tokens": 7599,
+      "cached_tokens": 421920,
+      "noncached_input_tokens": 37964,
+      "total_steps": 26,
+      "elapsed_seconds": 167.57173609733582,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "answer.json",
+        "legible/ORCGKT01.legible"
+      ],
+      "atif_sha256": "0791225e88c034be5634f733537747a321f7cb8e4af3645226ad0a83d2202adb",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "raw",
+      "replicate": 2,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1228611,
+      "output_tokens": 20631,
+      "cached_tokens": 1159776,
+      "noncached_input_tokens": 68835,
+      "total_steps": 41,
+      "elapsed_seconds": 472.0578842163086,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "22402376fa55116e396960f6149f079a6798b3c737a64b49b882623dc8b8bf01",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "select",
+      "replicate": 2,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 700994,
+      "output_tokens": 11252,
+      "cached_tokens": 645376,
+      "noncached_input_tokens": 55618,
+      "total_steps": 28,
+      "elapsed_seconds": 290.4159891605377,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [
+        "answer.json",
+        "src/ORCGKT01.CBL"
+      ],
+      "atif_sha256": "934f794574c7be638f50f66f22d67e22bdb89689ce09ebd01f837eeba035b545",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "full",
+      "replicate": 2,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 675777,
+      "output_tokens": 5477,
+      "cached_tokens": 634560,
+      "noncached_input_tokens": 41217,
+      "total_steps": 31,
+      "elapsed_seconds": 169.16622376441956,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "answer.json",
+        "legible/ORCGKT02.legible"
+      ],
+      "atif_sha256": "2514fb771a46d03c7e039a729bec4b3f3f90e7b983a970d6a1b852b9517c8783",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "raw",
+      "replicate": 2,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1172156,
+      "output_tokens": 13930,
+      "cached_tokens": 1096448,
+      "noncached_input_tokens": 75708,
+      "total_steps": 34,
+      "elapsed_seconds": 324.5842111110687,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "answer.json"
+      ],
+      "atif_sha256": "3156a401bb67ebfb4ef95ae000cf34714afd83f9094f08fcc18c479bf2dd6ff2",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "select",
+      "replicate": 2,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 601770,
+      "output_tokens": 10131,
+      "cached_tokens": 544704,
+      "noncached_input_tokens": 57066,
+      "total_steps": 24,
+      "elapsed_seconds": 328.4107301235199,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "8af0bd43be0ace141840f03ce679ade117e41388e2e5914d769d4e2ee37cfe49",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "full",
+      "replicate": 2,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 263735,
+      "output_tokens": 5159,
+      "cached_tokens": 228032,
+      "noncached_input_tokens": 35703,
+      "total_steps": 21,
+      "elapsed_seconds": 140.7529320716858,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [],
+      "atif_sha256": "21cfb033bd1aa4a816aca27961b06cc337fb76f28a1dc3afe029d095bce549ab",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "raw",
+      "replicate": 2,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1880413,
+      "output_tokens": 17699,
+      "cached_tokens": 1792832,
+      "noncached_input_tokens": 87581,
+      "total_steps": 41,
+      "elapsed_seconds": 613.1584188938141,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [],
+      "atif_sha256": "5e9c9561c8848e1dddbd1f31dfec4fea0c86e291d3f228f6b32114d30d5c7f71",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "select",
+      "replicate": 2,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 891897,
+      "output_tokens": 13178,
+      "cached_tokens": 835328,
+      "noncached_input_tokens": 56569,
+      "total_steps": 33,
+      "elapsed_seconds": 202.05707383155823,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "a42c895f546a4c084c2614bc3b2bf74cee1bee541dd451ee034e783a7f191624",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "full",
+      "replicate": 3,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 504171,
+      "output_tokens": 4752,
+      "cached_tokens": 461536,
+      "noncached_input_tokens": 42635,
+      "total_steps": 26,
+      "elapsed_seconds": 110.38199710845947,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [],
+      "atif_sha256": "4886ce7ac9ed662fb9c489e2917f4ef1c3c44217db9e7966f8ba9ecd8241cc51",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "raw",
+      "replicate": 3,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1613679,
+      "output_tokens": 22803,
+      "cached_tokens": 1535936,
+      "noncached_input_tokens": 77743,
+      "total_steps": 45,
+      "elapsed_seconds": 648.7657659053802,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [],
+      "atif_sha256": "9ac38a65b57fa64cdd465fb86e59dee96603b55ab92ae8bb7a31f7158ffb5858",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT01",
+      "condition": "select",
+      "replicate": 3,
+      "earned": 28.0,
+      "possible": 28,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 469554,
+      "output_tokens": 4714,
+      "cached_tokens": 423136,
+      "noncached_input_tokens": 46418,
+      "total_steps": 22,
+      "elapsed_seconds": 106.72719502449036,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "4158d6f5f430536fd5b6ef88b17408eeecc0fc4dd3541b5dccee76fb7876c823",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "full",
+      "replicate": 3,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 696741,
+      "output_tokens": 6916,
+      "cached_tokens": 650688,
+      "noncached_input_tokens": 46053,
+      "total_steps": 32,
+      "elapsed_seconds": 212.83376502990723,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [],
+      "atif_sha256": "fcdda7ec0911b0f0936a91fd19c64db16fdc239eb5a13b631a6930a9cc65a4da",
+      "attempt": 1,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "raw",
+      "replicate": 3,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1319348,
+      "output_tokens": 18726,
+      "cached_tokens": 1243776,
+      "noncached_input_tokens": 75572,
+      "total_steps": 37,
+      "elapsed_seconds": 712.6330690383911,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "src/ORCGKT02.CBL"
+      ],
+      "atif_sha256": "64c9dfbd5567feb264cf9403900cbde6dc3bd8850e7ac01a6fa4794f7bbd7bad",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGKT02",
+      "condition": "select",
+      "replicate": 3,
+      "earned": 24.0,
+      "possible": 24,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 600549,
+      "output_tokens": 6882,
+      "cached_tokens": 442368,
+      "noncached_input_tokens": 158181,
+      "total_steps": 28,
+      "elapsed_seconds": 253.3784909248352,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [
+        "answer.json",
+        "src/ORCGKT02.CBL"
+      ],
+      "atif_sha256": "1aa062e9b985d298a792af2ea971f89c7d0d7f661fc081d2ecc9b5fbcd91d07b",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "full",
+      "replicate": 3,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 903514,
+      "output_tokens": 11802,
+      "cached_tokens": 842240,
+      "noncached_input_tokens": 61274,
+      "total_steps": 31,
+      "elapsed_seconds": 277.2500512599945,
+      "tool_result_bytes": null,
+      "artifact_opened": true,
+      "legible_used": false,
+      "files_read": [
+        "legible/ORCGS02.legible"
+      ],
+      "atif_sha256": "6f522ff8908a0e82e9acc03819a1e420b84bc26ae703f399b63d768d591adade",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "raw",
+      "replicate": 3,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1249126,
+      "output_tokens": 15752,
+      "cached_tokens": 1178912,
+      "noncached_input_tokens": 70214,
+      "total_steps": 35,
+      "elapsed_seconds": 506.1953670978546,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": false,
+      "files_read": [
+        "answer.json",
+        "src/ORCGS02.CBL"
+      ],
+      "atif_sha256": "4a3172e5327873de17417e2e93f3a2fa813d515c233f9bedc32d5e27d1482504",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "ORCGS02",
+      "condition": "select",
+      "replicate": 3,
+      "earned": 27.0,
+      "possible": 27,
+      "normalized": 1.0,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 470299,
+      "output_tokens": 8457,
+      "cached_tokens": 411680,
+      "noncached_input_tokens": 58619,
+      "total_steps": 20,
+      "elapsed_seconds": 205.34067821502686,
+      "tool_result_bytes": null,
+      "artifact_opened": false,
+      "legible_used": true,
+      "files_read": [],
+      "atif_sha256": "b8dc3297f49cd7caf857f60c8daf339824452045707e73eb1e0b76821b2dcec1",
+      "attempt": 2,
+      "answer_written": true,
+      "requested_model": "swe-2-1-medium",
+      "served_model_names": [
+        "SWE-2.1 Medium",
+        "swe-2-1-medium"
+      ],
+      "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+      "exit_status": 0,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    }
+  ],
+  "program_groups": {
+    "ORCGKT01/full": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 563490.3333333334,
+        "median": 504171,
+        "min": 459884,
+        "max": 726416,
+        "stdev": 142824.76758718473,
+        "distribution": [
+          726416,
+          459884,
+          504171
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 42562.333333333336,
+        "median": 42635,
+        "min": 37964,
+        "max": 47088,
+        "stdev": 4562.434036052832,
+        "distribution": [
+          47088,
+          37964,
+          42635
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 520928.0,
+        "median": 461536,
+        "min": 421920,
+        "max": 679328,
+        "stdev": 138601.14308330938,
+        "distribution": [
+          679328,
+          421920,
+          461536
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 6956.333333333333,
+        "median": 7599,
+        "min": 4752,
+        "max": 8518,
+        "stdev": 1963.5310879467463,
+        "distribution": [
+          8518,
+          7599,
+          4752
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 27.333333333333332,
+        "median": 26,
+        "min": 26,
+        "max": 30,
+        "stdev": 2.309401076758503,
+        "distribution": [
+          30,
+          26,
+          26
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 155.46248841285706,
+        "median": 167.57173609733582,
+        "min": 110.38199710845947,
+        "max": 188.43373203277588,
+        "stdev": 40.41031725669794,
+        "distribution": [
+          188.43373203277588,
+          167.57173609733582,
+          110.38199710845947
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGKT01/raw": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 1416650.3333333333,
+        "median": 1407661,
+        "min": 1228611,
+        "max": 1613679,
+        "stdev": 192691.3263261565,
+        "distribution": [
+          1407661,
+          1228611,
+          1613679
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 74474.33333333333,
+        "median": 76845,
+        "min": 68835,
+        "max": 77743,
+        "stdev": 4904.402240164782,
+        "distribution": [
+          76845,
+          68835,
+          77743
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 1342176.0,
+        "median": 1330816,
+        "min": 1159776,
+        "max": 1535936,
+        "stdev": 188337.12751340348,
+        "distribution": [
+          1330816,
+          1159776,
+          1535936
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 20859.666666666668,
+        "median": 20631,
+        "min": 19145,
+        "max": 22803,
+        "stdev": 1839.6894665495406,
+        "distribution": [
+          19145,
+          20631,
+          22803
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 41.666666666666664,
+        "median": 41,
+        "min": 39,
+        "max": 45,
+        "stdev": 3.0550504633038935,
+        "distribution": [
+          39,
+          41,
+          45
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 587.5392763614655,
+        "median": 641.7941789627075,
+        "min": 472.0578842163086,
+        "max": 648.7657659053802,
+        "stdev": 100.07054863925967,
+        "distribution": [
+          641.7941789627075,
+          472.0578842163086,
+          648.7657659053802
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGKT01/select": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 600005.0,
+        "median": 629467,
+        "min": 469554,
+        "max": 700994,
+        "stdev": 118499.47461064965,
+        "distribution": [
+          629467,
+          700994,
+          469554
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 59002.333333333336,
+        "median": 55618,
+        "min": 46418,
+        "max": 74971,
+        "stdev": 14574.24908300024,
+        "distribution": [
+          74971,
+          55618,
+          46418
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 541002.6666666666,
+        "median": 554496,
+        "min": 423136,
+        "max": 645376,
+        "stdev": 111732.7478107172,
+        "distribution": [
+          554496,
+          645376,
+          423136
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 8086.0,
+        "median": 8292,
+        "min": 4714,
+        "max": 11252,
+        "stdev": 3273.864383263302,
+        "distribution": [
+          8292,
+          11252,
+          4714
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 25.666666666666668,
+        "median": 27,
+        "min": 22,
+        "max": 28,
+        "stdev": 3.2145502536643185,
+        "distribution": [
+          27,
+          28,
+          22
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 215.3305713335673,
+        "median": 248.84852981567383,
+        "min": 106.72719502449036,
+        "max": 290.4159891605377,
+        "stdev": 96.32228936437795,
+        "distribution": [
+          248.84852981567383,
+          290.4159891605377,
+          106.72719502449036
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGKT02/full": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 634459.6666666666,
+        "median": 675777,
+        "min": 530861,
+        "max": 696741,
+        "stdev": 90329.31487248938,
+        "distribution": [
+          530861,
+          675777,
+          696741
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 41809.0,
+        "median": 41217,
+        "min": 38157,
+        "max": 46053,
+        "stdev": 3981.149582721051,
+        "distribution": [
+          38157,
+          41217,
+          46053
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 592650.6666666666,
+        "median": 634560,
+        "min": 492704,
+        "max": 650688,
+        "stdev": 86931.18099585058,
+        "distribution": [
+          492704,
+          634560,
+          650688
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 6298.0,
+        "median": 6501,
+        "min": 5477,
+        "max": 6916,
+        "stdev": 740.6665916591621,
+        "distribution": [
+          6501,
+          5477,
+          6916
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 30.666666666666668,
+        "median": 31,
+        "min": 29,
+        "max": 32,
+        "stdev": 1.5275252316519468,
+        "distribution": [
+          29,
+          31,
+          32
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 149.66466403007507,
+        "median": 169.16622376441956,
+        "min": 66.99400329589844,
+        "max": 212.83376502990723,
+        "stdev": 74.8501312604879,
+        "distribution": [
+          66.99400329589844,
+          169.16622376441956,
+          212.83376502990723
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGKT02/raw": {
+      "accuracy": {
+        "n": 3,
+        "mean": 0.9722222222222222,
+        "median": 1.0,
+        "min": 0.9166666666666666,
+        "max": 1.0,
+        "stdev": 0.048112522432468836,
+        "distribution": [
+          0.9166666666666666,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 1114392.0,
+        "median": 1172156,
+        "min": 851672,
+        "max": 1319348,
+        "stdev": 239129.08651186706,
+        "distribution": [
+          851672,
+          1172156,
+          1319348
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 93848.0,
+        "median": 75708,
+        "min": 75572,
+        "max": 130264,
+        "stdev": 31537.254414422317,
+        "distribution": [
+          130264,
+          75708,
+          75572
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 1020544.0,
+        "median": 1096448,
+        "min": 721408,
+        "max": 1243776,
+        "stdev": 269329.0640981771,
+        "distribution": [
+          721408,
+          1096448,
+          1243776
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 14511.666666666666,
+        "median": 13930,
+        "min": 10879,
+        "max": 18726,
+        "stdev": 3955.70528898872,
+        "distribution": [
+          10879,
+          13930,
+          18726
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 34.0,
+        "median": 34,
+        "min": 31,
+        "max": 37,
+        "stdev": 3.0,
+        "distribution": [
+          31,
+          34,
+          37
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 460.2532184123993,
+        "median": 343.54237508773804,
+        "min": 324.5842111110687,
+        "max": 712.6330690383911,
+        "stdev": 218.77281537439706,
+        "distribution": [
+          343.54237508773804,
+          324.5842111110687,
+          712.6330690383911
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGKT02/select": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 570888.0,
+        "median": 600549,
+        "min": 510345,
+        "max": 601770,
+        "stdev": 52435.330141041355,
+        "distribution": [
+          510345,
+          601770,
+          600549
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 85853.33333333333,
+        "median": 57066,
+        "min": 42313,
+        "max": 158181,
+        "stdev": 63070.446933039355,
+        "distribution": [
+          42313,
+          57066,
+          158181
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 485034.6666666667,
+        "median": 468032,
+        "min": 442368,
+        "max": 544704,
+        "stdev": 53244.55117036234,
+        "distribution": [
+          468032,
+          544704,
+          442368
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 8126.0,
+        "median": 7365,
+        "min": 6882,
+        "max": 10131,
+        "stdev": 1753.0946922513913,
+        "distribution": [
+          7365,
+          10131,
+          6882
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 26.333333333333332,
+        "median": 27,
+        "min": 24,
+        "max": 28,
+        "stdev": 2.081665999466133,
+        "distribution": [
+          27,
+          24,
+          28
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 243.71462535858154,
+        "median": 253.3784909248352,
+        "min": 149.35465502738953,
+        "max": 328.4107301235199,
+        "stdev": 89.9183642559724,
+        "distribution": [
+          149.35465502738953,
+          328.4107301235199,
+          253.3784909248352
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGS02/full": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 604874.6666666666,
+        "median": 647375,
+        "min": 263735,
+        "max": 903514,
+        "stdev": 322000.0014912008,
+        "distribution": [
+          647375,
+          263735,
+          903514
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 46730.666666666664,
+        "median": 43215,
+        "min": 35703,
+        "max": 61274,
+        "stdev": 13143.018843984564,
+        "distribution": [
+          43215,
+          35703,
+          61274
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 558144.0,
+        "median": 604160,
+        "min": 228032,
+        "max": 842240,
+        "stdev": 309678.81911425584,
+        "distribution": [
+          604160,
+          228032,
+          842240
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 9221.0,
+        "median": 10702,
+        "min": 5159,
+        "max": 11802,
+        "stdev": 3560.5312805815934,
+        "distribution": [
+          10702,
+          5159,
+          11802
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 28.333333333333332,
+        "median": 31,
+        "min": 21,
+        "max": 33,
+        "stdev": 6.429100507328636,
+        "distribution": [
+          33,
+          21,
+          31
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 240.67245237032571,
+        "median": 277.2500512599945,
+        "min": 140.7529320716858,
+        "max": 304.0143737792969,
+        "stdev": 87.5614934917858,
+        "distribution": [
+          304.0143737792969,
+          140.7529320716858,
+          277.2500512599945
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGS02/raw": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 1387899.0,
+        "median": 1249126,
+        "min": 1034158,
+        "max": 1880413,
+        "stdev": 439864.00216771546,
+        "distribution": [
+          1034158,
+          1880413,
+          1249126
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 73883.0,
+        "median": 70214,
+        "min": 63854,
+        "max": 87581,
+        "stdev": 12281.644963114672,
+        "distribution": [
+          63854,
+          87581,
+          70214
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 1314016.0,
+        "median": 1178912,
+        "min": 970304,
+        "max": 1792832,
+        "stdev": 427583.7880556278,
+        "distribution": [
+          970304,
+          1792832,
+          1178912
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 16526.0,
+        "median": 16127,
+        "min": 15752,
+        "max": 17699,
+        "stdev": 1033.0067763572513,
+        "distribution": [
+          16127,
+          17699,
+          15752
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 37.0,
+        "median": 35,
+        "min": 35,
+        "max": 41,
+        "stdev": 3.4641016151377544,
+        "distribution": [
+          35,
+          41,
+          35
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 501.6525610287984,
+        "median": 506.1953670978546,
+        "min": 385.60389709472656,
+        "max": 613.1584188938141,
+        "stdev": 113.84525863222693,
+        "distribution": [
+          385.60389709472656,
+          613.1584188938141,
+          506.1953670978546
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    },
+    "ORCGS02/select": {
+      "accuracy": {
+        "n": 3,
+        "mean": 1.0,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 1.0,
+        "stdev": 0.0,
+        "distribution": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "input_tokens": {
+        "n": 3,
+        "mean": 615792.6666666666,
+        "median": 485182,
+        "min": 470299,
+        "max": 891897,
+        "stdev": 239229.13302173992,
+        "distribution": [
+          485182,
+          891897,
+          470299
+        ]
+      },
+      "noncached_input_tokens": {
+        "n": 3,
+        "mean": 61542.0,
+        "median": 58619,
+        "min": 56569,
+        "max": 69438,
+        "stdev": 6914.530858995424,
+        "distribution": [
+          69438,
+          56569,
+          58619
+        ]
+      },
+      "cached_tokens": {
+        "n": 3,
+        "mean": 554250.6666666666,
+        "median": 415744,
+        "min": 411680,
+        "max": 835328,
+        "stdev": 243428.59221819718,
+        "distribution": [
+          415744,
+          835328,
+          411680
+        ]
+      },
+      "output_tokens": {
+        "n": 3,
+        "mean": 9701.666666666666,
+        "median": 8457,
+        "min": 7470,
+        "max": 13178,
+        "stdev": 3050.77241585362,
+        "distribution": [
+          7470,
+          13178,
+          8457
+        ]
+      },
+      "total_steps": {
+        "n": 3,
+        "mean": 25.666666666666668,
+        "median": 24,
+        "min": 20,
+        "max": 33,
+        "stdev": 6.6583281184793925,
+        "distribution": [
+          24,
+          33,
+          20
+        ]
+      },
+      "elapsed_seconds": {
+        "n": 3,
+        "mean": 193.46342635154724,
+        "median": 202.05707383155823,
+        "min": 172.99252700805664,
+        "max": 205.34067821502686,
+        "stdev": 17.804179407804128,
+        "distribution": [
+          172.99252700805664,
+          202.05707383155823,
+          205.34067821502686
+        ]
+      },
+      "tool_result_bytes": {
+        "n": 0
+      }
+    }
+  },
+  "overall": {
+    "full": {
+      "accuracy_mean_across_programs": 1.0,
+      "input_tokens_mean_across_programs": 600941.5555555555,
+      "program_means": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "input_token_program_means": [
+        563490.3333333334,
+        634459.6666666666,
+        604874.6666666666
+      ]
+    },
+    "raw": {
+      "accuracy_mean_across_programs": 0.9907407407407408,
+      "input_tokens_mean_across_programs": 1306313.7777777778,
+      "program_means": [
+        1.0,
+        0.9722222222222222,
+        1.0
+      ],
+      "input_token_program_means": [
+        1416650.3333333333,
+        1114392.0,
+        1387899.0
+      ]
+    },
+    "select": {
+      "accuracy_mean_across_programs": 1.0,
+      "input_tokens_mean_across_programs": 595561.8888888889,
+      "program_means": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "input_token_program_means": [
+        600005.0,
+        570888.0,
+        615792.6666666666
+      ]
+    }
+  },
+  "decision": {
+    "evaluable": true,
+    "accuracy_gain_select_minus_raw": 0.009259259,
+    "cost_ratio_select_over_raw": 0.455910287,
+    "accuracy_delta_select_minus_full": 0.0,
+    "cost_ratio_select_over_full": 0.991047937,
+    "strong_select_support": false,
+    "select_preferred_to_full": null,
+    "thresholds": {
+      "accuracy_gain_select_minus_raw": 0.1,
+      "cost_ratio_select_over_raw_max": 0.7,
+      "compare_select_to_full": false,
+      "cost_ratio_select_over_full_max": null,
+      "accuracy_deficit_select_minus_full_allowed": null
+    }
+  }
+}

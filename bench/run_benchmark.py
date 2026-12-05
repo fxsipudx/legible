@@ -1099,6 +1099,16 @@ def mean(values):
     return sum(values) / len(values) if values else None
 
 
+def sanitize_files_read(paths):
+    sanitized = []
+    for path in paths or []:
+        marker = "/workspace/"
+        if marker in path:
+            path = path.split(marker, 1)[1]
+        sanitized.append(path)
+    return sanitized
+
+
 def aggregate(values):
     numbers = [value for value in values if value is not None]
     if not numbers:
@@ -1146,7 +1156,9 @@ def report(args):
             "tool_result_bytes": metrics.get("tool_result_bytes"),
             "artifact_opened": metrics.get("artifact_opened"),
             "legible_used": metrics.get("legible_used"),
-            "files_read": metrics.get("files_read", []),
+            "files_read": sanitize_files_read(metrics.get("files_read", [])),
+            "atif_sha256": metrics.get("atif_sha256"),
+            "attempt": result.get("attempt"),
             "answer_written": result.get("answer_written"),
             "requested_model": result.get("requested_model") or result.get("model"),
             "served_model_names": metrics.get("served_model_names"),
