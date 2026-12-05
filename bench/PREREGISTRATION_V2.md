@@ -1,7 +1,7 @@
 # Preregistered benchmark v2: large-program raw COBOL vs Legible context
 
 Date: 2026-12-05
-Status: draft prepared before any v2 model run; do not run scoring sessions until this status is explicitly frozen
+Status: frozen before any v2 model run at 2026-12-05T15:25:39Z
 Machine-readable source of truth: `bench/benchmark_v2.json`
 
 This is a new small-sample screening experiment. It is not a continuation of v1 and must not be pooled with v1 results.

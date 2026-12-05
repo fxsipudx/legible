@@ -41,7 +41,8 @@
       "accuracy_gain_select_minus_raw": 0.1,
       "cost_ratio_select_over_raw_max": 0.7,
       "compare_select_to_full": false
-    }
+    },
+    "preregistration_status": "frozen before any v2 model run at 2026-12-05T15:25:39Z"
   },
   "programs": {
     "ORCGKT02": {
