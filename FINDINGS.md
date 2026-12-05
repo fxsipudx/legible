@@ -157,6 +157,23 @@ The experiment does **not** support the stronger claims that:
 
 The next benchmark should not merely make programs larger. It needs unambiguous nested schemas, tasks that distinguish factual reasoning from formatting compliance, less cache-sensitive cost measurements, and harder negative/unknown cases where raw agents are more likely to hallucinate. It should also compare “full artifact” and “selectors” as product variants rather than assuming selectors are obviously superior.
 
+## Cross-program index spike (exploratory, not preregistered)
+
+After two single-file screens hit the accuracy ceiling, a small spike tested whether a corpus-level structural index helps on multi-hop questions over all 1,730 ORCA programs. `bench/build_xprog_index.py` concatenates per-program artifacts into grep-friendly JSONL files (about 245 MB, mostly flow records); `bench/run_xprog.py` gives a Devin CLI agent (SWE-2.1 Medium, same isolation as before) either the raw corpus or the raw corpus plus the index. Five questions (`bench/xprog_questions.json`, 30 points) cover live-versus-dead callers, nested copybook impact, dynamic CALL candidates, never-called programs, and a transitive call closure. Oracle answers are audited against raw source by `bench/audit_xprog_oracle.py`, which does not use Legible. Two replicates per condition, four sessions, no infrastructure failures. Aggregates are in `bench/results/2026-12-05-xprog-spike/`.
+
+| condition | accuracy as run | accuracy, corrected oracle | cumulative input tokens | noncached input | steps | seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| raw | 0.960 | 0.965 | 3,850,857 | 106,233 | 69.5 | 950 |
+| index | 0.960 | 0.948 | 1,934,453 | 75,765 | 52.5 | 697 |
+
+Findings:
+
+- Accuracy was tied. Every run scored full marks on four of the five tasks, including the dead-code and nested-copybook questions. All lost points were on one sub-answer of the call-closure task that was the oracle's fault: the audit regex ignored lowercase CALL literals, so `coblog` and `kanaconv` (C utilities under `cutils/`) were missing from the expected list, and the wording did not say whether C sources count. All four agents found both names. The questions file records the correction; with n=2 and an ambiguous sub-check, the remaining accuracy differences mean nothing.
+- The index roughly halved cumulative input tokens (ratio 0.50) and cut wall time by about a quarter, but noncached input fell only about 29%. That is the same size of effect as the single-file screens, not the larger repo-scale advantage this spike was looking for.
+- A strong agent answers multi-hop corpus questions from raw source by writing its own scanning scripts. These questions did not make raw exploration fail.
+- Two extractor issues surfaced: CALL targets are upper-cased, losing the case of C symbols such as `coblog`; and a cross-section `GO TO` in `ORCGT01` makes Legible mark every later section as entry-reachable, which is conservative but much too loose.
+- One raw run attempted a web search (the built-in web tools are denied in this harness); no other audit findings.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

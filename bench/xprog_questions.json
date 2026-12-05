@@ -223,10 +223,10 @@
       "id": "xp_call_closure",
       "program": "ORCA",
       "points": 6,
-      "question": "Starting from program ORCSTEIKI01, follow active static CALL \"literal\" statements transitively. List every other program that is reachable this way and whose source exists in the corpus, with its minimum depth (a program called directly by ORCSTEIKI01 has depth 1). Separately list called names that have no source file in the corpus.",
+      "question": "Starting from program ORCSTEIKI01, follow active static CALL \"literal\" statements transitively. List every other program that is reachable this way and that has a COBOL program source (.CBL) in the corpus, with its minimum depth (a program called directly by ORCSTEIKI01 has depth 1). Separately list called names, exactly as written in the CALL literal, that have no COBOL program source in the corpus.",
       "fields": {
         "reachable": "array of objects with exactly the keys program (PROGRAM-ID string) and depth (integer)",
-        "not_in_corpus": "array of called program name strings with no source in the corpus"
+        "not_in_corpus": "array of called name strings, case as written, with no COBOL program source in the corpus"
       },
       "checks": [
         {
@@ -269,10 +269,15 @@
           "op": "weighted_set",
           "points": 1,
           "expected": [
-            "MONFUNC"
+            "MONFUNC",
+            "coblog",
+            "kanaconv"
           ]
         }
       ]
     }
+  ],
+  "oracle_corrections": [
+    "After the first 4 runs: xp_call_closure.not_in_corpus originally expected only MONFUNC because the audit regex ignored lowercase CALL literals; coblog and kanaconv (C utilities under cutils/) were missed, and the wording did not say whether C sources count as corpus source."
   ]
 }

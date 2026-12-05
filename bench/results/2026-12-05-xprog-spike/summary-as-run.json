@@ -1,0 +1,159 @@
+{
+  "exploratory": true,
+  "rows": [
+    {
+      "run": "index/rep1",
+      "program": "ORCA",
+      "condition": "index",
+      "replicate": 1,
+      "earned": 29.0,
+      "possible": 30,
+      "normalized": 0.9666666666666667,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 2173302,
+      "cached_tokens": 2090944,
+      "noncached_input_tokens": 82358,
+      "output_tokens": 29563,
+      "total_steps": 55,
+      "elapsed_seconds": 697.7620861530304,
+      "answer_written": true,
+      "attempt": 1,
+      "task_scores": {
+        "xp_call_closure": 5.0,
+        "xp_copybook_impact": 6.0,
+        "xp_dynamic_targets": 8.0,
+        "xp_live_callers": 6.0,
+        "xp_uncalled": 4.0
+      }
+    },
+    {
+      "run": "raw/rep1",
+      "program": "ORCA",
+      "condition": "raw",
+      "replicate": 1,
+      "earned": 28.57142857142857,
+      "possible": 30,
+      "normalized": 0.9523809523809523,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 4075590,
+      "cached_tokens": 3971520,
+      "noncached_input_tokens": 104070,
+      "output_tokens": 31501,
+      "total_steps": 72,
+      "elapsed_seconds": 1120.8867959976196,
+      "answer_written": true,
+      "attempt": 1,
+      "task_scores": {
+        "xp_call_closure": 4.571428571428571,
+        "xp_copybook_impact": 6.0,
+        "xp_dynamic_targets": 8.0,
+        "xp_live_callers": 6.0,
+        "xp_uncalled": 4.0
+      }
+    },
+    {
+      "run": "index/rep2",
+      "program": "ORCA",
+      "condition": "index",
+      "replicate": 2,
+      "earned": 28.57142857142857,
+      "possible": 30,
+      "normalized": 0.9523809523809523,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 1695604,
+      "cached_tokens": 1626432,
+      "noncached_input_tokens": 69172,
+      "output_tokens": 24744,
+      "total_steps": 50,
+      "elapsed_seconds": 696.4297289848328,
+      "answer_written": true,
+      "attempt": 1,
+      "task_scores": {
+        "xp_call_closure": 4.571428571428571,
+        "xp_copybook_impact": 6.0,
+        "xp_dynamic_targets": 8.0,
+        "xp_live_callers": 6.0,
+        "xp_uncalled": 4.0
+      }
+    },
+    {
+      "run": "raw/rep2",
+      "program": "ORCA",
+      "condition": "raw",
+      "replicate": 2,
+      "earned": 29.0,
+      "possible": 30,
+      "normalized": 0.9666666666666667,
+      "parse_error": null,
+      "infrastructure_error": null,
+      "input_tokens": 3626123,
+      "cached_tokens": 3517728,
+      "noncached_input_tokens": 108395,
+      "output_tokens": 32632,
+      "total_steps": 67,
+      "elapsed_seconds": 778.3584680557251,
+      "answer_written": true,
+      "attempt": 1,
+      "task_scores": {
+        "xp_call_closure": 5.0,
+        "xp_copybook_impact": 6.0,
+        "xp_dynamic_targets": 8.0,
+        "xp_live_callers": 6.0,
+        "xp_uncalled": 4.0
+      }
+    }
+  ],
+  "conditions": {
+    "raw": {
+      "n": 2,
+      "accuracy_mean": 0.9595238095238094,
+      "input_tokens_mean": 3850856.5,
+      "noncached_input_tokens_mean": 106232.5,
+      "output_tokens_mean": 32066.5,
+      "total_steps_mean": 69.5,
+      "elapsed_seconds_mean": 949.6226320266724
+    },
+    "index": {
+      "n": 2,
+      "accuracy_mean": 0.9595238095238094,
+      "input_tokens_mean": 1934453.0,
+      "noncached_input_tokens_mean": 75765.0,
+      "output_tokens_mean": 27153.5,
+      "total_steps_mean": 52.5,
+      "elapsed_seconds_mean": 697.0959075689316
+    }
+  },
+  "per_task_scores": {
+    "index/rep1": {
+      "xp_call_closure": 5.0,
+      "xp_copybook_impact": 6.0,
+      "xp_dynamic_targets": 8.0,
+      "xp_live_callers": 6.0,
+      "xp_uncalled": 4.0
+    },
+    "raw/rep1": {
+      "xp_call_closure": 4.571428571428571,
+      "xp_copybook_impact": 6.0,
+      "xp_dynamic_targets": 8.0,
+      "xp_live_callers": 6.0,
+      "xp_uncalled": 4.0
+    },
+    "index/rep2": {
+      "xp_call_closure": 4.571428571428571,
+      "xp_copybook_impact": 6.0,
+      "xp_dynamic_targets": 8.0,
+      "xp_live_callers": 6.0,
+      "xp_uncalled": 4.0
+    },
+    "raw/rep2": {
+      "xp_call_closure": 5.0,
+      "xp_copybook_impact": 6.0,
+      "xp_dynamic_targets": 8.0,
+      "xp_live_callers": 6.0,
+      "xp_uncalled": 4.0
+    }
+  }
+}

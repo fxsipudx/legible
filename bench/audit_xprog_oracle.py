@@ -116,15 +116,15 @@ def main():
     actual["xp_uncalled.uncalled"] = [f for f in family if not any(active_calls(lines, f) for lines in programs.values())]
 
     def callees(name):
-        return sorted({m.group(1) for _, c, b in programs[name] if not c for m in re.finditer(r'\bCALL\s+"([A-Z0-9-]+)"', b)})
+        return sorted({m.group(1) for _, c, b in programs[name] if not c for m in re.finditer(r'\bCALL\s+"([A-Za-z0-9-]+)"', b)})
 
     depth, queue, missing = {"ORCSTEIKI01": 0}, ["ORCSTEIKI01"], set()
     while queue:
         current = queue.pop(0)
         for callee in callees(current):
-            if callee not in programs:
+            if callee.upper() not in programs:
                 missing.add(callee)
-            elif callee not in depth:
+            elif callee.upper() not in depth:
                 depth[callee] = depth[current] + 1
                 queue.append(callee)
     actual["xp_call_closure.reachable"] = [{"program": p, "depth": d} for p, d in depth.items() if d]
