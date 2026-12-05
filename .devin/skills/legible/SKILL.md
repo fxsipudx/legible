@@ -1,0 +1,68 @@
+---
+name: legible
+description: Use when analyzing COBOL program structure, reachability, calls, copybooks, or simple dataflow with the Legible deterministic extractor.
+argument-hint: "[COBOL file or structural question]"
+triggers:
+  - user
+  - model
+---
+
+# Use Legible for COBOL ground truth
+
+Use this skill when the user asks about COBOL structure: what runs, what calls what, copybook resolution, reachability, external calls, or simple data movement.
+
+Legible is a deterministic extractor. Prefer its output over manually inferring structure from raw fixed-format COBOL. Do not treat its output as a complete compiler semantics proof.
+
+## Query discipline
+
+Do not read the full `.legible` artifact unless the task genuinely requires whole-program detail. Start small, then query exact slices.
+
+Use the release binary when available:
+
+```sh
+target/release/legible PROGRAM.CBL --copy-path COPYBOOK_DIR --select summary
+```
+
+If the binary is not built, use `cargo run -q --` from the repository root or `cargo build --release` first.
+
+Useful selectors:
+
+```sh
+--select summary              # compact program overview: copies, diagnostics, procedures, calls, stats
+--select procedures           # procedure/section table with reachability
+--select proc:NAME            # one procedure neighborhood: incoming/outgoing edges, calls, flows
+--select callers:NAME         # static edges that can reach NAME
+--select callees:NAME         # static edges leaving NAME
+--select flow:SYMBOL          # simple flows reading/writing SYMBOL
+--select copies               # every COPY event and resolution status
+--select diagnostics          # explicit warnings/unknowns
+--select calls                # external calls
+--select full                 # full structural artifact; use sparingly
+```
+
+Add `--format jsonl` when programmatically consuming output. Text format is usually best for direct agent reading.
+
+## Interpretation rules
+
+- `file id=N` interns paths. Record fields use those ids.
+- `reach=entry` means reachable by conservative entry fallthrough.
+- `reach=performed` means reachable through PERFORM/GO TO rather than initial entry fallthrough.
+- `reach=entry+performed` means both modes apply.
+- `reach=none` means no conservative static path was found; it does not prove runtime deadness under every dynamic condition.
+- `resolution=unresolved` is an explicit unknown. Never invent the target.
+- `target=variable:<name>` is a dynamic CALL target. Never treat it as a literal program.
+- `copy status=unresolved` means the copybook was not present as a file. Do not hallucinate its contents.
+- `copy status=resolved-template` means a build template was expanded but configure-time substitutions remain unknown.
+- `flow` records are simple deterministic MOVE/INITIALIZE/READ/WRITE/REWRITE facts, not full COBOL dataflow semantics.
+
+## Source inspection pattern
+
+Use Legible line references to inspect only narrow source ranges. For example, if a procedure or edge points at line 658, read around that line rather than the whole file.
+
+When answering, distinguish:
+
+1. mechanically extracted facts
+2. explicit unknowns
+3. your own inference from source or build files
+
+Never convert an explicit unknown into a fact unless you inspect external evidence such as generated artifacts, Makefiles, configuration, or runtime inputs — and then cite that evidence separately.

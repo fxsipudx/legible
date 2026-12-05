@@ -1,4 +1,4 @@
-use legible::{batch, emit, parse, source};
+use legible::{batch, emit, parse, select, source};
 
 use std::env;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!("usage:");
-    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--out FILE]");
+    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--select QUERY] [--out FILE]");
     eprintln!("  legible --batch DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--jobs N]");
     process::exit(2);
 }
@@ -17,6 +17,7 @@ fn main() {
     let mut copy_paths = Vec::new();
     let mut source_format = "auto".to_string();
     let mut format = "text".to_string();
+    let mut selection: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut batch_root: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
@@ -48,6 +49,13 @@ fn main() {
                     usage();
                 }
                 format = args[i].clone();
+            }
+            "--select" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                selection = Some(args[i].clone());
             }
             "--out" | "-o" => {
                 i += 1;
@@ -114,6 +122,10 @@ fn main() {
             eprintln!("--batch cannot be combined with an input file or --out");
             process::exit(2);
         }
+        if selection.is_some() {
+            eprintln!("--select is currently only valid for single-file analysis");
+            process::exit(2);
+        }
         let Some(out_dir) = out_dir else {
             eprintln!("--batch requires --out-dir");
             process::exit(2);
@@ -161,9 +173,24 @@ fn main() {
         );
     }
 
-    let rendered = match format.as_str() {
-        "jsonl" => emit::emit_jsonl(&program),
-        _ => emit::emit_text(&program),
+    let rendered = if let Some(query) = selection.as_deref() {
+        let result = if format == "jsonl" {
+            select::emit_jsonl_selection(&program, query)
+        } else {
+            select::emit_text_selection(&program, query)
+        };
+        match result {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                eprintln!("legible: {err}");
+                process::exit(2);
+            }
+        }
+    } else {
+        match format.as_str() {
+            "jsonl" => emit::emit_jsonl(&program),
+            _ => emit::emit_text(&program),
+        }
     };
 
     if let Some(out) = out {

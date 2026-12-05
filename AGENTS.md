@@ -9,6 +9,8 @@
   `target/release/legible corpora/orca/cobol/orca00/ORCGM01.CBL --copy-path corpora/orca/cobol/copy --out /tmp/orcgm01.legible`
 - ORCA batch test:
   `target/release/legible --batch corpora/orca/cobol --out-dir /tmp/legible-orca-out --copy-path corpora/orca/cobol/copy --jobs 8`
+- ORCA deterministic probe/context measurement:
+  `scripts/orca_context_probe.sh`
 
 ## macOS build note
 

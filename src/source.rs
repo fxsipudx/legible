@@ -1,6 +1,7 @@
 use crate::model::{
     CopyEvent, Diagnostic, ExpandedSource, SourceFormat, SourceLine, Token, TokenKind,
 };
+use encoding_rs::{EUC_JP, SHIFT_JIS};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
@@ -486,7 +487,81 @@ fn canonical_key(path: &Path) -> String {
         .to_lowercase()
 }
 
+#[derive(Clone, Copy)]
+enum SourceEncoding {
+    Utf8,
+    EucJp,
+    ShiftJis,
+}
+
+fn detect_encoding(bytes: &[u8]) -> SourceEncoding {
+    if std::str::from_utf8(bytes).is_ok() {
+        return SourceEncoding::Utf8;
+    }
+
+    let mut euc_score = 0i32;
+    let mut shift_score = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let Some(next) = bytes.get(i + 1).copied() else {
+            break;
+        };
+        if (0xA1..=0xDF).contains(&byte) && (0xA1..=0xFE).contains(&next) {
+            euc_score += 2;
+            i += 2;
+            continue;
+        }
+        if (0x81..=0x9F).contains(&byte) && is_shift_jis_trail(next) {
+            shift_score += 2;
+            i += 2;
+            continue;
+        }
+        if (0xE0..=0xFC).contains(&byte) && is_shift_jis_trail(next) {
+            shift_score += 1;
+            if next >= 0xA1 {
+                euc_score += 1;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
+    if euc_score > shift_score {
+        return SourceEncoding::EucJp;
+    }
+    if shift_score > euc_score {
+        return SourceEncoding::ShiftJis;
+    }
+
+    let euc_replacements = replacement_count(&EUC_JP.decode(bytes).0);
+    let shift_replacements = replacement_count(&SHIFT_JIS.decode(bytes).0);
+    if euc_replacements < shift_replacements {
+        SourceEncoding::EucJp
+    } else {
+        SourceEncoding::ShiftJis
+    }
+}
+
+fn is_shift_jis_trail(byte: u8) -> bool {
+    (0x40..=0x7E).contains(&byte) || (0x80..=0xFC).contains(&byte)
+}
+
+fn replacement_count(text: &str) -> usize {
+    text.chars().filter(|ch| *ch == '\u{fffd}').count()
+}
+
+fn decode_source_bytes(bytes: &[u8], encoding: SourceEncoding) -> String {
+    match encoding {
+        SourceEncoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        SourceEncoding::EucJp => EUC_JP.decode(bytes).0.into_owned(),
+        SourceEncoding::ShiftJis => SHIFT_JIS.decode(bytes).0.into_owned(),
+    }
+}
+
 fn detect_format(bytes: &[u8]) -> SourceFormat {
+    let encoding = detect_encoding(bytes);
     let mut fixed_votes = 0usize;
     let mut free_votes = 0usize;
     for raw in bytes.split(|b| *b == b'\n').take(250) {
@@ -507,7 +582,7 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
             }
         }
         let leading = line.iter().take_while(|b| **b == b' ').count();
-        let upper = String::from_utf8_lossy(line).to_uppercase();
+        let upper = decode_source_bytes(line, encoding).to_uppercase();
         let trimmed = upper.trim_start();
         if trimmed.starts_with("*>") {
             free_votes += 2;
@@ -528,6 +603,7 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
 }
 
 fn normalize_lines(bytes: &[u8], file: &str, format: SourceFormat) -> (Vec<SourceLine>, usize) {
+    let encoding = detect_encoding(bytes);
     let mut lines: Vec<SourceLine> = Vec::new();
     let mut physical = 0usize;
     for raw in bytes.split(|b| *b == b'\n') {
@@ -551,7 +627,7 @@ fn normalize_lines(bytes: &[u8], file: &str, format: SourceFormat) -> (Vec<Sourc
         if matches!(indicator, b'*' | b'/' | b'D' | b'd') {
             continue;
         }
-        let lossy = String::from_utf8_lossy(content).to_string();
+        let lossy = decode_source_bytes(content, encoding);
         if format == SourceFormat::Free && lossy.trim_start().starts_with("*>") {
             continue;
         }

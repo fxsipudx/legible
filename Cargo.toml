@@ -13,3 +13,6 @@ panic = "abort"
 
 [profile.dev]
 opt-level = 1
+
+[dependencies]
+encoding_rs = "0.8.35"

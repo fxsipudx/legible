@@ -1,4 +1,4 @@
-# Legible v0 findings: where deterministic COBOL extraction ends
+# Legible findings: where deterministic COBOL extraction ends
 
 Corpus: ORCA production COBOL mirror under `corpora/orca` (not committed). Validation run covered 1,730 `.CBL` files with copybooks supplied from `corpora/orca/cobol/copy`.
 
@@ -14,9 +14,32 @@ Corpus: ORCA production COBOL mirror under `corpora/orca` (not committed). Valid
 - Re-running the same input produces byte-identical structural output; timing is reported on stderr/batch logs rather than embedded in the output format.
 - Independent fixed-format audit of `ORCGM01.CBL` found exact agreement on all 69 section/paragraph headers, all 9 GO TO source lines, and all 16 CALL source lines. The 51 extracted PERFORM references also matched the source after excluding inline `PERFORM VARYING` and `END-PERFORM` lines, which are not procedure references.
 - The two `ORCGM01.CBL` procedures marked unreachable are the section `4201-GYOUMU92-SYORI-SEC` and its exit paragraph; the only external PERFORM of that section is commented out at source line 977.
-- Unit/integration tests cover COPY expansion, unresolved copybooks, commented-out PERFORM exclusion, duplicate/qualified paragraph resolution, and unreachable sections.
+- Unit/integration tests cover COPY expansion, unresolved copybooks, commented-out PERFORM exclusion, duplicate/qualified paragraph resolution, unreachable sections, selective query shape, deterministic emission independent of elapsed time, JSONL shape, and EUC-JP literal decoding.
 
 These are smoke and targeted structural audits, not proof of compiler-equivalent semantics.
+
+## v1 update: selective agent context
+
+v1 adds `--select`, compact query-specific file tables, an agent usage skill at `.devin/skills/legible/SKILL.md`, deterministic `legible/1` output, and correct legacy decoding for ORCA's Japanese literals.
+
+The important context measurement is not just “parser output exists.” The full artifact is *larger* than the raw source, so dumping the full artifact into an agent cannot be the product win. The win is selective retrieval. `scripts/orca_context_probe.sh` reproduces this ORCGM01 measurement:
+
+| input | bytes | lines |
+|---|---:|---:|
+| raw source | 67,886 | 1,727 |
+| full Legible artifact | 159,138 | 1,907 |
+| `summary` | 10,594 | 96 |
+| `procedures` | 9,157 | 73 |
+| `proc:910-DBSELECT-SEC` | 1,147 | 11 |
+| `callers:910-DBSELECT-SEC` | 775 | 7 |
+| `flow:MCP-FUNC` | 970 | 11 |
+| `diagnostics` | 1,308 | 11 |
+
+Bytes are a proxy for context cost, not a direct tokenizer measurement. On this fixture, the query slices are roughly 6.4x smaller than source for `summary`, 59x smaller for the DBSELECT procedure neighborhood, and 88x smaller for its caller slice. Each query still reparses and analyzes the file, taking about 8-10 ms warm for ORCGM01.
+
+The same script checks deterministic objective probes: procedure/reachability counts, copybook counts, the DBSELECT PERFORM edge, the ORCDBMAIN external call, the caller edge, the six MCP-FUNC flows, and the explicit unresolved `MCPAREA` diagnostic. All probes pass.
+
+This is evidence for the context-size design hypothesis, not yet a controlled agent-quality ablation. A raw-vs-Legible task benchmark with independent agent runs remains necessary.
 
 ## What pure determinism already covers
 
@@ -34,6 +57,8 @@ The deterministic layer is useful at production scale for:
 10. Static external CALL extraction, with dynamic CALLs explicitly marked `variable:<name>`.
 11. Simple dataflow extraction for MOVE, INITIALIZE, READ, WRITE, and REWRITE.
 12. Stable diagnostics for uncertainty instead of invented structure.
+13. Selective retrieval of small structural slices rather than requiring agents to ingest whole programs or whole artifacts.
+14. Byte-preserving fixed-format decoding for UTF-8, EUC-JP, and Shift-JIS inputs within the documented detection limits.
 
 ## The empirical boundary
 
@@ -98,9 +123,11 @@ v0 extracts simple deterministic movement only. It does not yet claim full COBOL
 - no SQL host-variable analysis
 - no cross-program data coupling beyond explicit CALL records
 
-### 7. Encoding is currently lossy
+### 7. Encoding is deterministic now, but detection is still bounded
 
-Normalization uses UTF-8 lossy decoding. This preserves COBOL structure in ORCA, but Shift-JIS string literals can be mangled in output. Structural extraction is still useful; exact literal preservation requires deterministic encoding detection/decoding.
+v0 incorrectly treated ORCA as merely “Shift-JIS-era” and decoded text as lossy UTF-8. Closer inspection showed ORCA is actually using EUC-JP byte sequences in the audited literals. For example, source line 1637 now correctly yields `マスタ更新はありませんでした。` rather than replacement characters or halfwidth mojibake.
+
+v1 detects UTF-8, EUC-JP, and Shift-JIS deterministically using byte-pair evidence with replacement-count tie breaking, while still slicing fixed-format columns as bytes before decoding. This is a bounded solution, not universal encoding inference. EBCDIC, CP930/IBM variants, mixed encodings, and ambiguous short files still need explicit handling or user-specified encoding configuration.
 
 ## Conclusion
 
@@ -113,12 +140,18 @@ The right hybrid design is therefore not “LLM guesses missing structure.” It
 3. an agent or build-aware collector that resolves those unknowns from Makefiles, generated artifacts, configuration, or runtime evidence;
 4. feeding those resolutions back as explicit inputs so the trust boundary remains inspectable.
 
-## Immediate v1 candidates
+## Next candidates
 
-- Decode Shift-JIS/CP930-family source deterministically instead of lossy UTF-8.
-- Parse ORCA build metadata enough to generate or ingest `MCPAREA` provenance.
+Completed in v1: selective `--select` queries, compact query-specific file tables, the agent usage skill, deterministic `legible/1` output, and bounded EUC-JP/Shift-JIS decoding.
+
+Highest-value remaining work:
+
+- Run the controlled raw-vs-Legible agent benchmark. Measure input/output tokens, correctness, hallucinated structure, unknown handling, and source lines opened. The byte-size probe is necessary evidence but not sufficient proof of agent value.
+- Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.
+- Parse ORCA build metadata enough to generate or ingest `MCPAREA` provenance as explicit evidence.
+- Add explicit `--encoding` configuration for cases heuristic detection cannot settle, especially EBCDIC/CP930-family input.
 - Add simple deterministic constant propagation for direct `MOVE literal TO variable; CALL variable` chains.
 - Improve COPY REPLACING from text substitution to token-aware pseudo-text matching.
 - Model CALL USING effects and additional flow verbs.
-- Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.
+- Add a repository-level index for cross-program static call queries.
 - Run X-COBOL breadth corpus and classify failures by deterministic vs environment-dependent causes.

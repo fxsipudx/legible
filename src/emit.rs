@@ -12,7 +12,7 @@ pub fn emit_text(program: &Program) -> String {
         .count();
     let _ = writeln!(
         out,
-        "meta format=legible/0 program={} path={} source_format={} lines={} expanded_lines={} bytes={} copybooks={} reachability=conservative-static",
+        "meta format=legible/1 program={} path={} source_format={} lines={} expanded_lines={} bytes={} copybooks={} reachability=conservative-static",
         atom(&program.program_id),
         atom(&program.path.to_string_lossy()),
         program.source_format.as_str(),
@@ -225,15 +225,21 @@ pub fn emit_text(program: &Program) -> String {
 pub fn emit_jsonl(program: &Program) -> String {
     let files = file_table(program);
     let mut out = String::new();
+    let copy_resolved = program
+        .copies
+        .iter()
+        .filter(|copy| copy.status.starts_with("resolved"))
+        .count();
     let _ = writeln!(
         out,
-        "{{\"type\":\"meta\",\"format\":\"legible/0\",\"program\":{},\"path\":{},\"source_format\":\"{}\",\"lines\":{},\"expanded_lines\":{},\"bytes\":{},\"reachability\":\"conservative-static\"}}",
+        "{{\"type\":\"meta\",\"format\":\"legible/1\",\"program\":{},\"path\":{},\"source_format\":\"{}\",\"lines\":{},\"expanded_lines\":{},\"bytes\":{},\"copybooks\":{},\"reachability\":\"conservative-static\"}}",
         json(&program.program_id),
         json(&program.path.to_string_lossy()),
         program.source_format.as_str(),
         program.physical_lines,
         program.expanded_lines,
-        program.bytes
+        program.bytes,
+        copy_resolved
     );
     for (index, file) in files.iter().enumerate() {
         let _ = writeln!(
@@ -313,7 +319,24 @@ pub fn emit_jsonl(program: &Program) -> String {
                 ),
                 _ => reference.target.clone(),
             };
-            let resolution = if resolve_name(
+            let resolution = if reference.kind == RefKind::PerformThru {
+                let start = resolve_name(
+                    &by_name,
+                    program,
+                    &reference.target,
+                    index,
+                    reference.qualifier.as_deref(),
+                );
+                let end = reference
+                    .thru_target
+                    .as_deref()
+                    .and_then(|name| resolve_name(&by_name, program, name, index, None));
+                if start.is_some() && end.is_some() {
+                    "resolved"
+                } else {
+                    "unresolved"
+                }
+            } else if resolve_name(
                 &by_name,
                 program,
                 &reference.target,
@@ -377,13 +400,31 @@ pub fn emit_jsonl(program: &Program) -> String {
         .iter()
         .filter(|node| node.reach != 0)
         .count();
+    let refs = program
+        .procedures
+        .iter()
+        .map(|node| node.refs.len())
+        .sum::<usize>();
+    let calls = program
+        .procedures
+        .iter()
+        .map(|node| node.calls.len())
+        .sum::<usize>();
+    let flows = program
+        .procedures
+        .iter()
+        .map(|node| node.flows.len())
+        .sum::<usize>();
     let _ = writeln!(
         out,
-        "{{\"type\":\"stats\",\"procedures\":{},\"reachable\":{},\"unreachable\":{},\"data_items\":{},\"copies\":{},\"diagnostics\":{}}}",
+        "{{\"type\":\"stats\",\"procedures\":{},\"reachable\":{},\"unreachable\":{},\"procedure_refs\":{},\"external_calls\":{},\"data_items\":{},\"flows\":{},\"copies\":{},\"diagnostics\":{}}}",
         program.procedures.len(),
         reachable,
         program.procedures.len().saturating_sub(reachable),
+        refs,
+        calls,
         program.data_items.len(),
+        flows,
         program.copies.len(),
         program.diagnostics.len()
     );
@@ -413,7 +454,7 @@ fn write_json_edge(
     );
 }
 
-fn file_table(program: &Program) -> Vec<String> {
+pub(crate) fn file_table(program: &Program) -> Vec<String> {
     let mut files = Vec::new();
     add_file(&mut files, &program.path.to_string_lossy());
     for copy in &program.copies {
@@ -449,7 +490,7 @@ fn add_file(files: &mut Vec<String>, file: &str) {
     }
 }
 
-fn fid(files: &[String], file: &str) -> usize {
+pub(crate) fn fid(files: &[String], file: &str) -> usize {
     files
         .iter()
         .position(|candidate| candidate == file)
@@ -507,7 +548,7 @@ fn resolve_name<'a>(
     indexes.first().map(|index| &program.procedures[*index])
 }
 
-fn atom(input: &str) -> String {
+pub(crate) fn atom(input: &str) -> String {
     if !input.is_empty()
         && input
             .chars()
@@ -531,7 +572,7 @@ fn list(values: &[String]) -> String {
     }
 }
 
-fn json_array(values: &[String]) -> String {
+pub(crate) fn json_array(values: &[String]) -> String {
     format!(
         "[{}]",
         values
@@ -542,7 +583,7 @@ fn json_array(values: &[String]) -> String {
     )
 }
 
-fn json(input: &str) -> String {
+pub(crate) fn json(input: &str) -> String {
     let mut out = String::from("\"");
     for ch in input.chars() {
         match ch {
