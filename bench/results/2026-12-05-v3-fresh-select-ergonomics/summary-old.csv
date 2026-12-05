@@ -1,0 +1,7 @@
+program,condition,replicate,earned,possible,normalized,input_tokens,cached_tokens,noncached_input_tokens,output_tokens,total_steps,elapsed_seconds,tool_result_bytes,artifact_opened,legible_used,infrastructure_error,parse_error
+ORCGI06,select,1,20.0,20,1.0,229511,191968,37543,7000,17,166.86746191978455,None,False,True,null,null
+ORCGJ04,select,1,20.0,20,1.0,613228,567648,45580,6912,28,211.42489171028137,None,False,True,null,null
+ORCGU02,select,1,20.0,20,1.0,298649,261632,37017,3946,20,135.8437271118164,None,False,True,null,null
+ORCGI06,select,2,20.0,20,1.0,417084,305152,111932,5211,24,169.50280284881592,None,False,True,null,null
+ORCGJ04,select,2,20.0,20,1.0,130878,103264,27614,2947,15,54.705573081970215,None,False,True,null,null
+ORCGU02,select,2,20.0,20,1.0,511924,463200,48724,9739,24,240.48275303840637,None,False,True,null,null

@@ -174,6 +174,21 @@ Findings:
 - Two extractor issues surfaced: CALL targets are upper-cased, losing the case of C symbols such as `coblog`; and a cross-section `GO TO` in `ORCGT01` makes Legible mark every later section as entry-reachable, which is conservative but much too loose.
 - One raw run attempted a web search (the built-in web tools are denied in this harness); no other audit findings.
 
+## Selector ergonomics check on fresh programs (exploratory)
+
+Two interface changes were tested: repeated `--select` in one invocation and `--evidence` (the source line printed next to each edge, call, flow and copy record), with matching guidance in the agent skill. `bench/build_v3_fresh.py` generates `bench/benchmark_v3_fresh.json`: 15 tasks (60 points) on three large ORCA programs never used in earlier screens (`ORCGJ04`, `ORCGU02`, `ORCGI06`), each expected value asserted against the independent raw-source scanners. The old binary and skill were compared with the new ones in the select condition, two replicates each, twelve Devin CLI sessions (SWE-2.1 Medium), no failures. Per-run rows are in `bench/results/2026-12-05-v3-fresh-select-ergonomics/`.
+
+| interface | accuracy | cumulative input tokens | noncached input | output tokens | steps | seconds | Legible invocations | raw-source commands |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| old | 1.000 | 366,879 | 51,402 | 5,959 | 21.3 | 163 | 6.3 | 5.2 |
+| new | 1.000 | 384,345 | 76,707 | 5,719 | 21.3 | 165 | 2.3 | 5.0 |
+
+The changes were adopted (every new-interface run used repeated `--select` with `--evidence`) but did not reduce turns, tokens or time. Run-to-run variance is large (130k to 613k input tokens within the old interface alone), so small differences in either direction are noise. Transcripts show why:
+
+- The agent harness already issues several tool calls in one turn, so separate single-query invocations were already batched. Fewer invocations did not mean fewer turns.
+- Agents still grepped the raw source to re-check facts even with the source line shown next to each record.
+- Remaining turns went to deriving counts from listings (for example distinct call targets) with `jq` or Python, and to re-reading output the agent had redirected to a file.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:
