@@ -1,12 +1,21 @@
 # Legible
 
-Legible is a deterministic Rust CLI that turns legacy COBOL into compact structural output for AI agents: copybook expansion, procedure inventory, conservative reachability, external calls, and simple data-flow edges.
+Legible is a deterministic Rust CLI that extracts structure from legacy COBOL: copybook expansion, procedure inventory, conservative reachability, external calls, and simple data-flow edges. The output is line-oriented, stable, and explicit about unknowns.
 
-The output is machine food first. It is line-oriented, stable, explicit about unknowns, and designed for selective retrieval: agents should query small structural slices instead of reading an entire raw COBOL file or an entire full structural artifact.
+## What it is good for
+
+Measured with coding agents on the ORCA codebase (1,730 production programs), across six experiments and two models:
+
+- **It saves tokens and time on large programs.** Agents given Legible output used roughly 35-55% fewer cumulative input tokens and finished in about half to two-thirds of the time, compared with exploring the raw source.
+- **It does not make agents more correct.** Agents answered the structural questions correctly with or without it, including a cheaper model.
+- **It does not help on small programs.** For a file an agent can read in one go, querying costs more than it saves.
+- **How the structure is delivered matters little.** A searchable full artifact, selective queries, and a corpus-wide index all performed about the same.
+
+The saving in non-cached input tokens is smaller (about 15-30%), so the effect on a bill is less than the headline token figures. `FINDINGS.md` has the full results, including the experiments that failed their preregistered rule.
 
 ## Status
 
-v1 research prototype. It parses all 1,730 ORCA production `.CBL` files without a hard error and now exposes selective agent-facing queries, but it is not a complete COBOL compiler front end. See `FINDINGS.md` for the empirical boundary between deterministic extraction and agent/build-system knowledge.
+Research prototype. It parses all 1,730 ORCA `.CBL` files without a hard error, but it is not a complete COBOL compiler front end, and it has been evaluated on one codebase. Build-generated copybooks, dynamic CALL targets and runtime behaviour are reported as unknown rather than guessed.
 
 ## Build
 
@@ -106,16 +115,22 @@ Records are whitespace-separated key/value pairs. Values needing quoting use a c
 
 JSONL emits the same record families as one JSON object per line.
 
-## Agent benchmark
+## Benchmarks
 
-`bench/` contains a preregistered small-screen experiment comparing raw COBOL, full Legible artifacts, and selective Legible queries on objective ORCA structural tasks. It builds isolated fixtures, runs an Anthropic tool-use harness when `ANTHROPIC_API_KEY` is available, grades exact answers deterministically, and reports token/context usage.
+`bench/` contains the harness and task sets behind the numbers above: isolated fixtures, a Devin CLI runner, deterministic grading, token accounting, and oracle audits that check expected answers against raw source without using Legible.
+
+- `benchmark.json`, `benchmark_v2.json` — preregistered raw vs full artifact vs selective queries (`PREREGISTRATION.md`, `PREREGISTRATION_V2.md`)
+- `xprog_questions.json`, `run_xprog.py`, `build_xprog_index.py` — exploratory corpus-wide index spike
+- `benchmark_v3_fresh.json`, `benchmark_v3_fresh_weak.json` — exploratory checks on programs unused in earlier screens
+- `results/` — sanitized per-run aggregates
 
 ```sh
-python3 bench/run_benchmark.py prepare --out /tmp/legible-bench-run
-python3 -m unittest bench/test_benchmark.py -v
+python3 -m unittest bench/test_benchmark.py bench/test_xprog.py -v
+python3 bench/audit_v2_oracle.py
+python3 bench/audit_xprog_oracle.py
 ```
 
-See `bench/PREREGISTRATION.md` before interpreting or changing the experiment.
+See `bench/README.md` for how to run them.
 
 ## Verification
 
@@ -123,7 +138,7 @@ See `bench/PREREGISTRATION.md` before interpreting or changing the experiment.
 cargo fmt -- --check
 cargo test
 cargo build --release
-python3 -m unittest bench/test_benchmark.py -v
+python3 -m unittest bench/test_benchmark.py bench/test_xprog.py -v
 target/release/legible corpora/orca/cobol/orca00/ORCGM01.CBL \
   --copy-path corpora/orca/cobol/copy \
   --out /tmp/orcgm01.legible
