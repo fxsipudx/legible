@@ -6,6 +6,8 @@ Files:
 
 - `benchmark.json` — machine-readable frozen task set, oracle, scoring checks, model settings, and decision rule
 - `PREREGISTRATION.md` — human-readable protocol and limitations
+- `benchmark_v2.json` / `PREREGISTRATION_V2.md` — draft large-program follow-up experiment
+- `audit_v2_oracle.py` — independent raw-source audit of the v2 oracle
 - `run_benchmark.py` — fixture builder, Devin CLI runner, Anthropic tool-use runner, shell-runner fallback, grader, and reporter
 - `test_benchmark.py` — unit tests for config, scoring, prompts, decoding, and sandbox behavior
 
@@ -66,6 +68,40 @@ python3 bench/run_benchmark.py run \
 ```
 
 Each Devin condition runs in a sandboxed fresh temporary workspace with subagents and documented external config/rule/skill imports disabled. The original repository and benchmark output tree are denied through read permissions. Built-in web tools are denied, sandbox child-process networking is restricted to a nonexistent allowlist domain, and exported ATIF transcripts are automatically scanned for web/network use, denied-root references, and parent traversal. A complete run executes 18 isolated paid model sessions; confirm cost/ACU implications before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.atif.json`, `agent.stdout`, `agent.stderr`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
+
+
+## Benchmark v2 large-program screen
+
+`benchmark_v2.json` and `PREREGISTRATION_V2.md` define the follow-up large-program screen. It uses three harder ORCA fixtures (`ORCGKT02`, `ORCGS02`, `ORCGKT01`), independent oracle auditing, the same three conditions, three replicates, and the same primary Devin/SWE-2.1 Medium harness. V2 is a separate experiment; never pool it with v1.
+
+Validate the oracle and harness before any run:
+
+```sh
+python3 bench/audit_v2_oracle.py
+python3 -m unittest bench/test_benchmark.py -v
+```
+
+Prepare v2 fixtures:
+
+```sh
+python3 bench/run_benchmark.py \
+  --config bench/benchmark_v2.json \
+  prepare --out /tmp/legible-bench-v2-run --force
+```
+
+Run/report only after the v2 preregistration status is frozen:
+
+```sh
+python3 bench/run_benchmark.py \
+  --config bench/benchmark_v2.json \
+  run --out /tmp/legible-bench-v2-run --runner devin \
+  --devin-bin '/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin'
+python3 bench/run_benchmark.py \
+  --config bench/benchmark_v2.json \
+  report --out /tmp/legible-bench-v2-run
+```
+
+A complete v2 run executes 27 isolated sessions. Even when the selected model is free under a local-plan offer, confirm time and account terms before starting.
 
 ## Run with Anthropic (secondary controlled harness)
 

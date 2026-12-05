@@ -13,6 +13,8 @@
   `scripts/orca_context_probe.sh`
 - Benchmark harness tests:
   `python3 -m unittest bench/test_benchmark.py -v`
+- Benchmark v2 oracle audit:
+  `python3 bench/audit_v2_oracle.py`
 
 ## macOS build note
 

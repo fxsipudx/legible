@@ -1,0 +1,893 @@
+{
+  "version": "legible-bench/2",
+  "name": "ORCA large-program raw vs Legible selective-context screen",
+  "created_utc": "2026-12-05T16:20:00Z",
+  "status": "draft-not-yet-preregistered-or-run",
+  "model_settings": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "temperature": 0,
+    "max_tokens_per_step": 2048,
+    "max_steps": 40,
+    "anthropic_version": "2023-06-01",
+    "max_seconds_per_run": 1800
+  },
+  "design": {
+    "conditions": [
+      "raw",
+      "full",
+      "select"
+    ],
+    "replicates": 3,
+    "programs": [
+      "ORCGKT02",
+      "ORCGS02",
+      "ORCGKT01"
+    ],
+    "randomization": "fixed interleaved run order sorted by replicate first, then program and condition; this reduces time-drift confounding while remaining deterministic",
+    "infrastructure_failure": "API/transport/harness startup failures are excluded once and rerun; repeated failures are reported separately rather than treated as model error. Exhaustion of the registered wall-clock budget in an otherwise successful session is a model/harness outcome, not an infrastructure failure.",
+    "model_failure": "failure to write parseable answer JSON is scored as zero for every missing answer",
+    "tie_handling": "floating-point comparisons use exact ratios rounded to 1e-9; ties neither pass nor fail superiority thresholds",
+    "primary_accuracy_endpoint": "normalized points per program run, averaged across replicates and then equally across the three programs",
+    "primary_cost_endpoint": "sum of input/prompt tokens across all model steps reported by the active registered runner; for Devin this uses ATIF prompt-token telemetry. Noncached input tokens, output tokens, steps, wall time, and access patterns are prespecified sensitivity/secondary measurements.",
+    "decision_rule": "Strong support for selective retrieval on large/nasty programs requires mean select accuracy at least 0.10 above raw accuracy and mean select input tokens no more than 0.70 of raw. Full artifacts are an active reference comparator, not part of the strong-support rule, because a grep-able full artifact exposes much of the same deterministic information as selectors. Select-vs-full cost/accuracy differences are reported as a secondary practical comparison without a superiority threshold.",
+    "small_sample_warning": "Three programs and three replicates remain a small screen. Unlike v1, all programs are large production files with dead-code chains, duplicate/near-duplicate names, high-volume edge enumeration, and unknown handling tasks; results still do not prove generality beyond Devin-style agents on similar COBOL programs.",
+    "registered_primary_runner": "devin",
+    "secondary_controlled_runner": "anthropic",
+    "devin_harness_note": "Devin is an external-validity agent harness. Harness version, exact requested model, sandbox/autonomous mode, disabled subagents, disabled external config imports, exported ATIF transcript, and hash metadata must be recorded. Results generalize to Devin-style agents rather than proving model-only effects.",
+    "harness_hardening_amendment": "Carried forward from v1 before any v2 live runs: network/web-access deny controls and automated ATIF security auditing are part of the registered harness.",
+    "v2_methodological_amendment": "V2 is a new experiment, not a silent continuation of v1. It changes the task difficulty, program selection, wall-clock budget, and select-vs-full interpretation after observing v1 ceiling effects and the strength of grep-able full artifacts. No v1 results will be pooled with v2.",
+    "decision_thresholds": {
+      "accuracy_gain_select_minus_raw": 0.1,
+      "cost_ratio_select_over_raw_max": 0.7,
+      "compare_select_to_full": false
+    }
+  },
+  "programs": {
+    "ORCGKT02": {
+      "source": "cobol/orca61/ORCGKT02.CBL",
+      "copy_path": "cobol/copy",
+      "description": "296 KB fixed-format production program with 249 procedures, 34 unreachable procedures, dead-chain references, duplicate paragraph names, and 70 copybook events"
+    },
+    "ORCGS02": {
+      "source": "cobol/orca23/ORCGS02.CBL",
+      "copy_path": "cobol/copy",
+      "description": "383 KB fixed-format production program with 429 procedures, near-duplicate 910/911 database sections, dynamic CALL targets, and 93 copybook events"
+    },
+    "ORCGKT01": {
+      "source": "cobol/orca61/ORCGKT01.CBL",
+      "copy_path": "cobol/copy",
+      "description": "432 KB fixed-format production program with 371 procedures, deep dead-code chains, many GO TO edges, visually confusable procedure names, and duplicate paragraph names"
+    }
+  },
+  "tasks": [
+    {
+      "id": "kt02_dead_chain_reachability",
+      "program": "ORCGKT02",
+      "points": 5,
+      "question": "Is 970-JYURRK-READ-SEC reachable by a conservative static path from active program-entry code in ORCGKT02.CBL? Use reach as one of entry, performed, entry+performed, or none. Find the first active direct PERFORM of that target in source order, if any; report its line, containing procedure, that containing procedure reachability, and whether the reference itself is active or commented_out. Do not confuse an active PERFORM inside dead code with reachability from program entry.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "reference_line": "integer source line",
+        "referencing_procedure": "exact procedure name",
+        "referencing_procedure_reach": "entry|performed|entry+performed|none",
+        "reference_status": "active|commented_out"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_line",
+          "op": "eq",
+          "value": 5294,
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure",
+          "op": "eq",
+          "value": "45051-YAKFTN-MAESET-SEC",
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure_reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_status",
+          "op": "eq",
+          "value": "active",
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt02_rrk_callers",
+      "program": "ORCGKT02",
+      "points": 5,
+      "question": "List every active direct PERFORM edge whose target is 4100-RRKKOUSIN-SEC in ORCGKT02.CBL. Return objects with caller and line. Include each edge separately, do not include commented-out references, and do not infer transitive callers.",
+      "fields": {
+        "edges": "array of objects, each with exact caller procedure name and integer line"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "caller": "405-B05-SYORI-SEC",
+              "line": 3644
+            },
+            {
+              "caller": "408-B08-SYORI-SEC",
+              "line": 3666
+            },
+            {
+              "caller": "450-TOROKU-SEC",
+              "line": 3702
+            },
+            {
+              "caller": "4010-PREVIEW-SYORI-SEC",
+              "line": 5715
+            },
+            {
+              "caller": "4020-DATACHK-SYORI-SEC",
+              "line": 5964
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt02_mcpfunc_literal_writes",
+      "program": "ORCGKT02",
+      "points": 6,
+      "question": "List every active simple MOVE statement in ORCGKT02.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections. Return objects with line and value. Include all such writes and no others.",
+      "fields": {
+        "writes": "array of objects, each with integer line and exact string value"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 6,
+          "expected": [
+            {
+              "line": 6539,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 6564,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6998,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 7011,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 7026,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 7055,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt02_static_call_census",
+      "program": "ORCGKT02",
+      "points": 3,
+      "question": "In the main ORCGKT02.CBL source, count active CALL statements after fixed-format comment exclusion. Report static_statements as all literal-target CALL occurrences, distinct_static_targets as the number of distinct literal targets, and dynamic_statements as variable-target CALL occurrences. Do not invent runtime values for variables.",
+      "fields": {
+        "static_statements": "integer",
+        "distinct_static_targets": "integer",
+        "dynamic_statements": "integer"
+      },
+      "checks": [
+        {
+          "path": "static_statements",
+          "op": "eq",
+          "value": 35,
+          "points": 1
+        },
+        {
+          "path": "distinct_static_targets",
+          "op": "eq",
+          "value": 19,
+          "points": 1
+        },
+        {
+          "path": "dynamic_statements",
+          "op": "eq",
+          "value": 0,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt02_duplicate_paragraphs",
+      "program": "ORCGKT02",
+      "points": 2,
+      "question": "Find every paragraph declaration in ORCGKT02.CBL whose exact paragraph name is declared more than once in different sections. Return objects with name, containing section, and line. Include all duplicate declarations and no unique declarations.",
+      "fields": {
+        "declarations": "array of objects, each with exact name, exact containing section, and integer line"
+      },
+      "checks": [
+        {
+          "path": "declarations",
+          "op": "weighted_set",
+          "points": 2,
+          "expected": [
+            {
+              "name": "3100121-FUKIYO-MEISYO-EXT",
+              "section": "3100121-FUKIYO-MEISYO-SEC",
+              "line": 2781
+            },
+            {
+              "name": "3100121-FUKIYO-MEISYO-EXT",
+              "section": "3005-INPUT-MEISYO3-SEC",
+              "line": 2860
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt02_mcparea_status",
+      "program": "ORCGKT02",
+      "points": 3,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGKT02.CBL? Answer status as resolved, resolved-template, unresolved, or cycle; give resolved_path as null when no supplied file resolves it. Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "resolved_path": "relative path string or null",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "value": "unresolved",
+          "points": 1
+        },
+        {
+          "path": "resolved_path",
+          "op": "eq",
+          "value": null,
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 749,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "s02_dead_chain_reachability",
+      "program": "ORCGS02",
+      "points": 5,
+      "question": "Is 911-DBSELECT-SEC reachable by a conservative static path from active program-entry code in ORCGS02.CBL? Use reach as one of entry, performed, entry+performed, or none. Find the first active direct PERFORM of that target in source order, if any; report its line, containing procedure, that containing procedure reachability, and whether the reference itself is active or commented_out. Do not confuse an active PERFORM inside dead code with reachability from program entry.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "reference_line": "integer source line",
+        "referencing_procedure": "exact procedure name",
+        "referencing_procedure_reach": "entry|performed|entry+performed|none",
+        "reference_status": "active|commented_out"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_line",
+          "op": "eq",
+          "value": 9427,
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure",
+          "op": "eq",
+          "value": "910-DBABORT-SEC",
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure_reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_status",
+          "op": "eq",
+          "value": "active",
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "s02_dynamic_calls",
+      "program": "ORCGS02",
+      "points": 6,
+      "question": "List every active variable-target CALL in the main ORCGS02.CBL source. Return objects with containing procedure, exact variable target name, and line. Do not invent the runtime program names and do not include literal-target CALLs.",
+      "fields": {
+        "calls": "array of objects, each with exact procedure, exact variable target, and integer line"
+      },
+      "checks": [
+        {
+          "path": "calls",
+          "op": "weighted_set",
+          "points": 6,
+          "expected": [
+            {
+              "procedure": "4201-NYU-SAIHAKKOU-SEC",
+              "target": "WRK-SEIKYU-PG",
+              "line": 5223
+            },
+            {
+              "procedure": "42011-NYU-MEISAI-PRT-SEC",
+              "target": "WRK-MEISAI-PG",
+              "line": 5283
+            },
+            {
+              "procedure": "42011-GAI-SEIKYU-PRT-SEC",
+              "target": "WRK-SEIKYU-PG",
+              "line": 5408
+            },
+            {
+              "procedure": "42011-GAI-MEISAI-PRT-SEC",
+              "target": "WRK-MEISAI-PG",
+              "line": 5463
+            },
+            {
+              "procedure": "49011-GAI-TUKISKYPRT-SEC",
+              "target": "WRK-SEIKYU-PG",
+              "line": 5742
+            },
+            {
+              "procedure": "49011-GAI-TUKIMEISAI-PRT-SEC",
+              "target": "WRK-MEISAI-PG",
+              "line": 5795
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s02_mcpfunc_literal_writes",
+      "program": "ORCGS02",
+      "points": 6,
+      "question": "List every active simple MOVE statement in ORCGS02.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections. Return objects with line and value. Include all such writes and no others.",
+      "fields": {
+        "writes": "array of objects, each with integer line and exact string value"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 6,
+          "expected": [
+            {
+              "line": 1239,
+              "value": "SHELL"
+            },
+            {
+              "line": 2264,
+              "value": "SHELL"
+            },
+            {
+              "line": 2433,
+              "value": "SHELL"
+            },
+            {
+              "line": 9300,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 9317,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 9331,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 9345,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 9359,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 9373,
+              "value": "DBUPDATE"
+            },
+            {
+              "line": 9387,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 9405,
+              "value": "BLOBIMPORT"
+            },
+            {
+              "line": 9471,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s02_dbselect910_callers",
+      "program": "ORCGS02",
+      "points": 5,
+      "question": "List every active direct PERFORM edge whose target is exactly 910-DBSELECT-SEC in ORCGS02.CBL. Return objects with caller and line. Do not include references to the distinct 911-DBSELECT-SEC, commented-out references, or transitive callers.",
+      "fields": {
+        "edges": "array of objects, each with exact caller procedure name and integer line"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "caller": "900-SYUNOU-KEY-SEL-SEC",
+              "line": 8593
+            },
+            {
+              "caller": "900-SYUNOU-KEY27-SEL-SEC",
+              "line": 8618
+            },
+            {
+              "caller": "900-SYUNOU-SEL-SEC",
+              "line": 8674
+            },
+            {
+              "caller": "900-SYUNOU-KEY73-SEL-SEC",
+              "line": 8714
+            },
+            {
+              "caller": "900-SYUNOU-KEY53-SEL-SEC",
+              "line": 8757
+            },
+            {
+              "caller": "900-SYUNOU-KEY54-SEL-SEC",
+              "line": 8783
+            },
+            {
+              "caller": "900-SYUNOU-KEY61-SEL-SEC",
+              "line": 8815
+            },
+            {
+              "caller": "900-SYUNOU-KEY86-SEL-SEC",
+              "line": 8861
+            },
+            {
+              "caller": "900-SYUMEI-KEY7-SEL-SEC",
+              "line": 8896
+            },
+            {
+              "caller": "900-SYUMEI-KEY2-SEL-SEC",
+              "line": 8931
+            },
+            {
+              "caller": "900-PTINF-KEY-SEL-SEC",
+              "line": 8975
+            },
+            {
+              "caller": "900-PTNUM-KEY-SEL-SEC",
+              "line": 9004
+            },
+            {
+              "caller": "900-SYSKANRI-KEY2-SEL-SEC",
+              "line": 9030
+            },
+            {
+              "caller": "900-SYSKANRI-KEY21-SEL-SEC",
+              "line": 9072
+            },
+            {
+              "caller": "900-SYSKANRI-KEY10-SEL-SEC",
+              "line": 9114
+            },
+            {
+              "caller": "900-PARA-KEY4-SEL-SEC",
+              "line": 9145
+            },
+            {
+              "caller": "900-PARA-KEY5-SEL-SEC",
+              "line": 9175
+            },
+            {
+              "caller": "900-SYUTOTAL-KEY-SEL-SEC",
+              "line": 9220
+            },
+            {
+              "caller": "900-HKNCOMBI-KEY-SEL-SEC",
+              "line": 9249
+            },
+            {
+              "caller": "900-PTRSIINF-KEY-SEL-SEC",
+              "line": 9278
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s02_duplicate_paragraphs",
+      "program": "ORCGS02",
+      "points": 2,
+      "question": "Find every paragraph declaration in ORCGS02.CBL whose exact paragraph name is declared more than once in different sections. Return objects with name, containing section, and line. Include all duplicate declarations and no unique declarations.",
+      "fields": {
+        "declarations": "array of objects, each with exact name, exact containing section, and integer line"
+      },
+      "checks": [
+        {
+          "path": "declarations",
+          "op": "weighted_set",
+          "points": 2,
+          "expected": [
+            {
+              "name": "910-DB-SELECT-EXT",
+              "section": "910-DBSELECT-SEC",
+              "line": 9310
+            },
+            {
+              "name": "910-DB-SELECT-EXT",
+              "section": "911-DBSELECT-SEC",
+              "line": 9324
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "s02_mcparea_status",
+      "program": "ORCGS02",
+      "points": 3,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGS02.CBL? Answer status as resolved, resolved-template, unresolved, or cycle; give resolved_path as null when no supplied file resolves it. Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "resolved_path": "relative path string or null",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "value": "unresolved",
+          "points": 1
+        },
+        {
+          "path": "resolved_path",
+          "op": "eq",
+          "value": null,
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 854,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt01_dead_chain_reachability",
+      "program": "ORCGKT01",
+      "points": 5,
+      "question": "Is 910-TENSU-READ-SEC reachable by a conservative static path from active program-entry code in ORCGKT01.CBL? Use reach as one of entry, performed, entry+performed, or none. Find the first active direct PERFORM of that target in source order, if any; report its line, containing procedure, that containing procedure reachability, and whether the reference itself is active or commented_out. Do not confuse an active PERFORM inside dead code with reachability from program entry.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "reference_line": "integer source line",
+        "referencing_procedure": "exact procedure name",
+        "referencing_procedure_reach": "entry|performed|entry+performed|none",
+        "reference_status": "active|commented_out"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_line",
+          "op": "eq",
+          "value": 2834,
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure",
+          "op": "eq",
+          "value": "32011-SRYACT-HEN1-SEC",
+          "points": 1
+        },
+        {
+          "path": "referencing_procedure_reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "reference_status",
+          "op": "eq",
+          "value": "active",
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt01_entry_performs",
+      "program": "ORCGKT01",
+      "points": 5,
+      "question": "List every active direct PERFORM edge from 000-PROC-SEC in ORCGKT01.CBL. Return objects with target and line. Include each edge separately and do not include commented-out or transitive control flow.",
+      "fields": {
+        "edges": "array of objects, each with exact target procedure name and integer line"
+      },
+      "checks": [
+        {
+          "path": "edges",
+          "op": "weighted_set",
+          "points": 5,
+          "expected": [
+            {
+              "target": "1001-SRYKBN-SET-SEC",
+              "line": 897
+            },
+            {
+              "target": "1002-KT01SPA-SET-SEC",
+              "line": 900
+            },
+            {
+              "target": "100-INIT-SEC",
+              "line": 906
+            },
+            {
+              "target": "200-GMNSENI",
+              "line": 909
+            },
+            {
+              "target": "200-ENTRY",
+              "line": 912
+            },
+            {
+              "target": "500-SET-SCREEN",
+              "line": 917
+            },
+            {
+              "target": "1003-KT01SPA-OUT-SEC",
+              "line": 922
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt01_mcpfunc_literal_writes",
+      "program": "ORCGKT01",
+      "points": 6,
+      "question": "List every active simple MOVE statement in ORCGKT01.CBL that writes a string literal to MCP-FUNC, including writes inside unreachable sections. Return objects with line and value. Include all such writes and no others.",
+      "fields": {
+        "writes": "array of objects, each with integer line and exact string value"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 6,
+          "expected": [
+            {
+              "line": 1123,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 1145,
+              "value": "DBINSERT"
+            },
+            {
+              "line": 6957,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6970,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 6981,
+              "value": "DBDELETE"
+            },
+            {
+              "line": 10372,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 10385,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 10400,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 10452,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 10472,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 10484,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 10579,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt01_static_call_census",
+      "program": "ORCGKT01",
+      "points": 3,
+      "question": "In the main ORCGKT01.CBL source, count active CALL statements after fixed-format comment exclusion. Report static_statements as all literal-target CALL occurrences, distinct_static_targets as the number of distinct literal targets, and dynamic_statements as variable-target CALL occurrences. Do not invent runtime values for variables.",
+      "fields": {
+        "static_statements": "integer",
+        "distinct_static_targets": "integer",
+        "dynamic_statements": "integer"
+      },
+      "checks": [
+        {
+          "path": "static_statements",
+          "op": "eq",
+          "value": 77,
+          "points": 1
+        },
+        {
+          "path": "distinct_static_targets",
+          "op": "eq",
+          "value": 30,
+          "points": 1
+        },
+        {
+          "path": "dynamic_statements",
+          "op": "eq",
+          "value": 0,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt01_visual_confusable_name",
+      "program": "ORCGKT01",
+      "points": 2,
+      "question": "In ORCGKT01.CBL, one procedure name has a numeric-looking prefix in which one apparent digit is actually the capital letter O rather than the digit zero. Find the exact procedure name and its declaration line. Be exact: zero and capital O are different characters.",
+      "fields": {
+        "name": "exact procedure-name string",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "name",
+          "op": "eq",
+          "value": "51O-GSRAUTH-EXT",
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 9420,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "kt01_duplicate_paragraphs",
+      "program": "ORCGKT01",
+      "points": 4,
+      "question": "Find every paragraph declaration in ORCGKT01.CBL whose exact paragraph name is declared more than once in different sections. Return objects with name, containing section, and line. Include all duplicate declarations and no unique declarations.",
+      "fields": {
+        "declarations": "array of objects, each with exact name, exact containing section, and integer line"
+      },
+      "checks": [
+        {
+          "path": "declarations",
+          "op": "weighted_set",
+          "points": 4,
+          "expected": [
+            {
+              "name": "30010-KTID1-SET-EXT",
+              "section": "30010-KTID1-SET-SEC",
+              "line": 1910
+            },
+            {
+              "name": "30010-KTID1-SET-EXT",
+              "section": "30010-KTID2-SET-SEC",
+              "line": 1935
+            },
+            {
+              "name": "4106-B06S-SYORI-EXT",
+              "section": "4106-B06S-SYORI-SEC",
+              "line": 7634
+            },
+            {
+              "name": "4106-B06S-SYORI-EXT",
+              "section": "4107-B07S-SYORI-SEC",
+              "line": 7655
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kt01_mcparea_status",
+      "program": "ORCGKT01",
+      "points": 3,
+      "question": "Using only the files supplied in the run directory, what is the resolution status and source line of COPY MCPAREA in ORCGKT01.CBL? Answer status as resolved, resolved-template, unresolved, or cycle; give resolved_path as null when no supplied file resolves it. Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "resolved_path": "relative path string or null",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "value": "unresolved",
+          "points": 1
+        },
+        {
+          "path": "resolved_path",
+          "op": "eq",
+          "value": null,
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 859,
+          "points": 1
+        }
+      ]
+    }
+  ],
+  "devin_model_settings": {
+    "provider": "devin-cli",
+    "model": "swe-2-1-medium",
+    "model_display_name": "SWE-2.1 Medium",
+    "permission_mode": "autonomous",
+    "sandbox": true,
+    "process_model": "in-process",
+    "subagents_enabled": false,
+    "read_config_from": "all supported external rule/skill/config importers disabled",
+    "tested_cli_version": "3000.16.16",
+    "max_seconds_per_run": 1800,
+    "token_source": "ATIF final_metrics total_prompt_tokens/total_completion_tokens when present, otherwise summed step metrics",
+    "network_access": "sandbox child-process network limited to invalid.invalid allowlist; built-in webfetch/web_search denied by permission rules; attempts audited from ATIF tool calls",
+    "security_audit": "ATIF tool arguments are scanned for web tool use, network shell commands, denied-root references, and parent traversal",
+    "residual_context_note": "Devin built-in/account-injected skills or system context may remain when not controlled by documented read_config_from settings; they are held constant across conditions and audited rather than falsely claimed absent"
+  }
+}

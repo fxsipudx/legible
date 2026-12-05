@@ -781,6 +781,7 @@ def extract_atif_metrics(path, denied_roots=None):
     output_tokens = metric_number(final, ["total_completion_tokens", "completion_tokens", "output_tokens"])
     cached_tokens = metric_number(final, ["total_cached_tokens", "cached_tokens", "cache_read_input_tokens"])
     cost = metric_number(final, ["total_cost_usd", "cost_usd", "cost"])
+    total_steps = metric_number(final, ["total_steps", "steps"])
     if input_tokens is None or output_tokens is None:
         prompt_sum = completion_sum = cached_sum = 0
         cost_sum = 0.0
@@ -812,6 +813,12 @@ def extract_atif_metrics(path, denied_roots=None):
         metrics["cached_tokens"] = cached_tokens
     if cost is not None:
         metrics["cost_usd"] = cost
+    if total_steps is not None:
+        metrics["total_steps"] = total_steps
+    else:
+        step_count = len(data.get("steps", [])) if isinstance(data, dict) and isinstance(data.get("steps"), list) else 0
+        if step_count:
+            metrics["total_steps"] = step_count
     model_names = set()
     agent = data.get("agent") if isinstance(data, dict) else None
     if isinstance(agent, dict) and isinstance(agent.get("model_name"), str):
@@ -1108,6 +1115,7 @@ def aggregate(values):
 
 
 def report(args):
+    config = load_config(args.config)
     out = Path(args.out)
     rows = []
     for workdir in iter_run_dirs(out):
@@ -1131,6 +1139,10 @@ def report(args):
             "infrastructure_error": infrastructure_error,
             "input_tokens": metrics.get("input_tokens"),
             "output_tokens": metrics.get("output_tokens"),
+            "cached_tokens": metrics.get("cached_tokens"),
+            "noncached_input_tokens": (metrics.get("input_tokens") - metrics.get("cached_tokens")) if metrics.get("input_tokens") is not None and metrics.get("cached_tokens") is not None else None,
+            "total_steps": metrics.get("total_steps"),
+            "elapsed_seconds": result.get("elapsed_seconds"),
             "tool_result_bytes": metrics.get("tool_result_bytes"),
             "artifact_opened": metrics.get("artifact_opened"),
             "legible_used": metrics.get("legible_used"),
@@ -1153,7 +1165,11 @@ def report(args):
         program_groups[f"{program}/{condition}"] = {
             "accuracy": aggregate([row["normalized"] for row in group_rows]),
             "input_tokens": aggregate([row["input_tokens"] for row in group_rows]),
+            "noncached_input_tokens": aggregate([row["noncached_input_tokens"] for row in group_rows]),
+            "cached_tokens": aggregate([row["cached_tokens"] for row in group_rows]),
             "output_tokens": aggregate([row["output_tokens"] for row in group_rows]),
+            "total_steps": aggregate([row["total_steps"] for row in group_rows]),
+            "elapsed_seconds": aggregate([row["elapsed_seconds"] for row in group_rows]),
             "tool_result_bytes": aggregate([row["tool_result_bytes"] for row in group_rows]),
         }
 
@@ -1190,14 +1206,33 @@ def report(args):
     full_cost = overall.get("full", {}).get("input_tokens_mean_across_programs")
     decision = {"evaluable": False}
     if None not in {raw_acc, select_acc, full_acc, raw_cost, select_cost, full_cost}:
+        thresholds = config.get("design", {}).get("decision_thresholds", {})
+        required_accuracy_gain = thresholds.get("accuracy_gain_select_minus_raw", 0.10)
+        max_select_raw_cost_ratio = thresholds.get("cost_ratio_select_over_raw_max", 0.70)
+        compare_select_to_full = thresholds.get("compare_select_to_full", True)
+        max_select_full_cost_ratio = thresholds.get("cost_ratio_select_over_full_max", 0.50)
+        allowed_full_accuracy_deficit = thresholds.get("accuracy_deficit_select_minus_full_allowed", -0.05)
+        accuracy_gain = close_enough(select_acc - raw_acc)
+        select_raw_ratio = close_enough(select_cost / raw_cost) if raw_cost else None
+        accuracy_delta_full = close_enough(select_acc - full_acc)
+        select_full_ratio = close_enough(select_cost / full_cost) if full_cost else None
         decision = {
             "evaluable": True,
-            "accuracy_gain_select_minus_raw": close_enough(select_acc - raw_acc),
-            "cost_ratio_select_over_raw": close_enough(select_cost / raw_cost) if raw_cost else None,
-            "accuracy_delta_select_minus_full": close_enough(select_acc - full_acc),
-            "cost_ratio_select_over_full": close_enough(select_cost / full_cost) if full_cost else None,
-            "strong_select_support": close_enough(select_acc - raw_acc) >= 0.10 and raw_cost > 0 and close_enough(select_cost / raw_cost) <= 0.70,
-            "select_preferred_to_full": close_enough(select_acc - full_acc) >= -0.05 and full_cost > 0 and close_enough(select_cost / full_cost) <= 0.50,
+            "accuracy_gain_select_minus_raw": accuracy_gain,
+            "cost_ratio_select_over_raw": select_raw_ratio,
+            "accuracy_delta_select_minus_full": accuracy_delta_full,
+            "cost_ratio_select_over_full": select_full_ratio,
+            "strong_select_support": accuracy_gain >= required_accuracy_gain and raw_cost > 0 and select_raw_ratio is not None and select_raw_ratio <= max_select_raw_cost_ratio,
+            "select_preferred_to_full": (
+                accuracy_delta_full >= allowed_full_accuracy_deficit and full_cost > 0 and select_full_ratio is not None and select_full_ratio <= max_select_full_cost_ratio
+            ) if compare_select_to_full else None,
+            "thresholds": {
+                "accuracy_gain_select_minus_raw": required_accuracy_gain,
+                "cost_ratio_select_over_raw_max": max_select_raw_cost_ratio,
+                "compare_select_to_full": compare_select_to_full,
+                "cost_ratio_select_over_full_max": max_select_full_cost_ratio if compare_select_to_full else None,
+                "accuracy_deficit_select_minus_full_allowed": allowed_full_accuracy_deficit if compare_select_to_full else None,
+            },
         }
 
     summary = {
@@ -1208,11 +1243,11 @@ def report(args):
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     with open(out / "summary.csv", "w", encoding="utf-8") as handle:
-        handle.write("program,condition,replicate,earned,possible,normalized,input_tokens,output_tokens,tool_result_bytes,artifact_opened,legible_used,infrastructure_error,parse_error\n")
+        handle.write("program,condition,replicate,earned,possible,normalized,input_tokens,cached_tokens,noncached_input_tokens,output_tokens,total_steps,elapsed_seconds,tool_result_bytes,artifact_opened,legible_used,infrastructure_error,parse_error\n")
         for row in rows:
             handle.write(
                 f"{row['program']},{row['condition']},{row['replicate']},{row['earned']},{row['possible']},{row['normalized']},"
-                f"{row['input_tokens']},{row['output_tokens']},{row['tool_result_bytes']},{row['artifact_opened']},{row['legible_used']},{json.dumps(row['infrastructure_error'])},{json.dumps(row['parse_error'])}\n"
+                f"{row['input_tokens']},{row['cached_tokens']},{row['noncached_input_tokens']},{row['output_tokens']},{row['total_steps']},{row['elapsed_seconds']},{row['tool_result_bytes']},{row['artifact_opened']},{row['legible_used']},{json.dumps(row['infrastructure_error'])},{json.dumps(row['parse_error'])}\n"
             )
     print(json.dumps({"overall": overall, "decision": decision}, indent=2))
 

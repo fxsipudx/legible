@@ -19,6 +19,20 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(sum(task["points"] for task in self.config["tasks"]), 23)
         self.assertEqual(self.config["design"]["conditions"], ["raw", "full", "select"])
 
+    def test_v2_config_is_internally_consistent(self):
+        path = Path(__file__).with_name("benchmark_v2.json")
+        if not path.is_file():
+            self.skipTest("benchmark v2 config not present")
+        config = bench.load_config(path)
+        self.assertEqual(len(config["tasks"]), 19)
+        self.assertEqual(config["design"]["programs"], ["ORCGKT02", "ORCGS02", "ORCGKT01"])
+        self.assertEqual(config["design"]["replicates"], 3)
+        self.assertFalse(config["design"]["decision_thresholds"]["compare_select_to_full"])
+        for program in config["programs"]:
+            prompt = bench.build_prompt(config, program, "raw")
+            for leaked in ["45051-YAKFTN-MAESET-SEC", "910-DBABORT-SEC", "32011-SRYACT-HEN1-SEC", "WRK-SEIKYU-PG", "51O-GSRAUTH-EXT"]:
+                self.assertNotIn(leaked, prompt)
+
     def test_weighted_set_exact(self):
         score, detail = bench.score_weighted_set(
             [{"line": 1, "value": "A"}, {"line": 2, "value": "B"}],
