@@ -2,7 +2,7 @@
   "version": "legible-bench/1",
   "name": "ORCA raw vs Legible selective-context screen",
   "created_utc": "2026-12-05T12:28:58Z",
-  "status": "preregistered-small-sample-screen",
+  "status": "preregistered-small-sample-screen-devin-amended-before-live-runs",
   "model_settings": {
     "provider": "anthropic",
     "model": "claude-sonnet-4-6",
@@ -25,12 +25,15 @@
     ],
     "randomization": "fixed interleaved run order sorted by replicate first, then program and condition; this reduces time-drift confounding while remaining deterministic",
     "infrastructure_failure": "API/transport/timeouts are excluded once and rerun; if still failing, reported separately rather than treated as model error",
-    "model_failure": "failure to call write_answer with parseable JSON is scored as zero for every missing answer",
+    "model_failure": "failure to write parseable answer JSON is scored as zero for every missing answer",
     "tie_handling": "floating-point comparisons use exact ratios rounded to 1e-9; ties neither pass nor fail superiority thresholds",
     "primary_accuracy_endpoint": "normalized points per program run, averaged across replicates and then equally across the two programs",
-    "primary_cost_endpoint": "sum of Anthropic input_tokens across all API steps, with output_tokens and tool-result bytes reported separately",
+    "primary_cost_endpoint": "sum of input/prompt tokens across all model steps reported by the active registered runner; for Devin this uses ATIF prompt-token telemetry, with output/completion tokens and tool/transcript evidence reported separately",
     "decision_rule": "Strong support for selective retrieval requires mean select accuracy at least 0.10 above raw accuracy and mean select input tokens no more than 0.70 of raw. Selective retrieval is preferred to full artifacts if select accuracy is no more than 0.05 below full and select input tokens are no more than 0.50 of full. Otherwise the screen is inconclusive or unfavorable.",
-    "small_sample_warning": "Two programs and three replicates cannot prove generality. This screen only detects large effects on these representative ORCA tasks."
+    "small_sample_warning": "Two programs and three replicates cannot prove generality. This screen only detects large effects on these representative ORCA tasks.",
+    "registered_primary_runner": "devin",
+    "secondary_controlled_runner": "anthropic",
+    "devin_harness_note": "Devin is an external-validity agent harness. Harness version, exact requested model, sandbox/autonomous mode, disabled subagents, disabled external config imports, exported ATIF transcript, and hash metadata must be recorded. Results generalize to Devin-style agents rather than proving model-only effects."
   },
   "programs": {
     "ORCGM01": {
@@ -262,5 +265,18 @@
         }
       ]
     }
-  ]
+  ],
+  "devin_model_settings": {
+    "provider": "devin-cli",
+    "model": "swe-2-1-medium",
+    "model_display_name": "SWE-2.1 Medium",
+    "permission_mode": "autonomous",
+    "sandbox": true,
+    "process_model": "in-process",
+    "subagents_enabled": false,
+    "read_config_from": "all supported external rule/skill/config importers disabled",
+    "tested_cli_version": "3000.16.16",
+    "max_seconds_per_run": 1200,
+    "token_source": "ATIF final_metrics total_prompt_tokens/total_completion_tokens when present, otherwise summed step metrics"
+  }
 }

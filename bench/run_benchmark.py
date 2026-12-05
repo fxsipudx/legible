@@ -9,6 +9,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -151,7 +152,7 @@ Rules:
 - Do not use knowledge outside this run directory.
 - Produce one JSON object whose top-level keys are exactly these task ids: {', '.join(task['id'] for task in tasks)}.
 - The object shape is: {{{task_json_shape}}}
-- If the write_answer tool is available, submit the object by calling write_answer. If you are instead running in a shell workspace without that tool, write the same JSON object to answer.json in the current directory.
+- If the write_answer tool is available, submit the object by calling write_answer. If you are instead running in a shell workspace without that tool, write the same JSON object to answer.json in the current directory; use a shell command if direct file editing is unavailable.
 - Do not include prose outside the JSON answer object.
 """
 
@@ -695,6 +696,210 @@ def run_shell_command(workdir, template):
     }
 
 
+def find_devin_binary(explicit=None):
+    candidates = []
+    if explicit:
+        candidates.append(Path(explicit))
+    which = shutil.which("devin")
+    if which:
+        candidates.append(Path(which))
+    candidates.append(Path("/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin"))
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate.resolve()
+    raise BenchmarkError("Devin CLI binary not found; pass --devin-bin or install devin on PATH")
+
+
+def run_plain_command(command, cwd=None, timeout=30):
+    return subprocess.run([str(part) for part in command], cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False)
+
+
+def devin_preflight(devin, model):
+    status = run_plain_command([devin, "auth", "status"], timeout=30)
+    combined = status.stdout + status.stderr
+    if status.returncode != 0 or "Not logged in" in combined:
+        raise BenchmarkError("Devin CLI is not authenticated; run `devin auth login` as the user before benchmarking")
+    models = run_plain_command([devin, "models", "list", "--format", "json"], timeout=60)
+    if models.returncode != 0:
+        raise BenchmarkError(f"could not list Devin models: {models.stderr.strip()}")
+    if model not in models.stdout:
+        raise BenchmarkError(f"requested exact Devin model {model!r} was not found in `devin models list`; inspect available model UIDs and update benchmark.json before running")
+
+
+def write_devin_config(path, workspace, output_root):
+    config = {
+        "subagents_enabled": False,
+        "read_config_from": {key: False for key in ["agents_standard", "cursor", "windsurf", "claude", "copilot", "codex", "kiro", "opencode", "zed", "cloud"]},
+        "permissions": {
+            "deny": [
+                f"Read({ROOT}/**)",
+                f"Read({Path(output_root).resolve()}/**)",
+                "Read(~/.ssh/**)",
+                "Read(~/.aws/**)",
+                "Read(~/.config/devin/**)",
+                "Read(~/.local/share/devin/**)",
+            ],
+            "allow": [
+                f"Read({workspace.resolve()}/**)",
+                f"Write({workspace.resolve()}/**)",
+            ],
+        },
+    }
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+def metric_number(mapping, names):
+    if not isinstance(mapping, dict):
+        return None
+    for name in names:
+        value = mapping.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def extract_atif_metrics(path):
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return {"atif_parse_error": str(exc)}
+    metrics = {"atif_schema_version": data.get("schema_version"), "atif_sha256": sha256_file(path)}
+    final = data.get("final_metrics") if isinstance(data, dict) else None
+    if not isinstance(final, dict):
+        final = data.get("metrics") if isinstance(data, dict) and isinstance(data.get("metrics"), dict) else {}
+    input_tokens = metric_number(final, ["total_prompt_tokens", "prompt_tokens", "input_tokens"])
+    output_tokens = metric_number(final, ["total_completion_tokens", "completion_tokens", "output_tokens"])
+    cached_tokens = metric_number(final, ["total_cached_tokens", "cached_tokens", "cache_read_input_tokens"])
+    cost = metric_number(final, ["total_cost_usd", "cost_usd", "cost"])
+    if input_tokens is None or output_tokens is None:
+        prompt_sum = completion_sum = cached_sum = 0
+        cost_sum = 0.0
+        saw_step_metrics = False
+        for step in data.get("steps", []) if isinstance(data, dict) else []:
+            step_metrics = step.get("metrics") if isinstance(step, dict) else None
+            if not isinstance(step_metrics, dict):
+                continue
+            prompt = metric_number(step_metrics, ["prompt_tokens", "input_tokens"])
+            completion = metric_number(step_metrics, ["completion_tokens", "output_tokens"])
+            cached = metric_number(step_metrics, ["cached_tokens", "cache_read_input_tokens"])
+            step_cost = metric_number(step_metrics, ["cost_usd", "cost"])
+            if prompt is not None or completion is not None:
+                saw_step_metrics = True
+            prompt_sum += prompt or 0
+            completion_sum += completion or 0
+            cached_sum += cached or 0
+            cost_sum += step_cost or 0
+        if saw_step_metrics:
+            input_tokens = prompt_sum if input_tokens is None else input_tokens
+            output_tokens = completion_sum if output_tokens is None else output_tokens
+            cached_tokens = cached_sum if cached_tokens is None else cached_tokens
+            cost = cost_sum if cost is None else cost
+    if input_tokens is not None:
+        metrics["input_tokens"] = input_tokens
+    if output_tokens is not None:
+        metrics["output_tokens"] = output_tokens
+    if cached_tokens is not None:
+        metrics["cached_tokens"] = cached_tokens
+    if cost is not None:
+        metrics["cost_usd"] = cost
+    model_names = set()
+    agent = data.get("agent") if isinstance(data, dict) else None
+    if isinstance(agent, dict) and isinstance(agent.get("model_name"), str):
+        model_names.add(agent["model_name"])
+    for step in data.get("steps", []) if isinstance(data, dict) else []:
+        if isinstance(step, dict) and isinstance(step.get("model_name"), str):
+            model_names.add(step["model_name"])
+    if model_names:
+        metrics["served_model_names"] = sorted(model_names)
+    tool_calls = collections.Counter()
+    files_read = set()
+    artifact_opened = False
+    legible_used = False
+    for step in data.get("steps", []) if isinstance(data, dict) else []:
+        if not isinstance(step, dict):
+            continue
+        for call in step.get("tool_calls", []) or []:
+            if not isinstance(call, dict):
+                continue
+            function_name = str(call.get("function_name", ""))
+            arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
+            argument_text = json.dumps(arguments, sort_keys=True)
+            tool_calls[function_name] += 1
+            for key in ("path", "file_path", "filename"):
+                value = arguments.get(key)
+                if isinstance(value, str):
+                    files_read.add(value)
+            if "legible/" in argument_text or ".legible" in argument_text:
+                artifact_opened = True
+            if "tools/legible" in argument_text or "./tools/legible" in argument_text:
+                legible_used = True
+    if tool_calls:
+        metrics["tool_calls"] = dict(tool_calls)
+    if files_read:
+        metrics["files_read"] = sorted(files_read)
+    metrics["artifact_opened"] = artifact_opened
+    metrics["legible_used"] = legible_used
+    if final:
+        metrics["final_metrics"] = final
+    return metrics
+
+
+def copy_run_outputs(stage_workspace, workdir, export_path):
+    source = stage_workspace / "answer.json"
+    if source.is_file():
+        shutil.copy2(source, workdir / "answer.json")
+    if export_path.is_file():
+        shutil.copy2(export_path, workdir / "transcript.atif.json")
+
+
+def run_devin(config, workdir, output_root, devin_bin=None, model=None):
+    devin = find_devin_binary(devin_bin)
+    devin_settings = config.get("devin_model_settings", {})
+    model = model or devin_settings.get("model", "swe-2-1-medium")
+    version_result = run_plain_command([devin, "version"], timeout=15)
+    devin_version = (version_result.stdout or version_result.stderr).strip()
+    timeout_seconds = int(devin_settings.get("max_seconds_per_run", 1200))
+    started = time.time()
+    staging_parent = Path(tempfile.mkdtemp(prefix="legible-devin-bench-"))
+    stage_workspace = staging_parent / "workspace"
+    export_path = staging_parent / "transcript.atif.json"
+    config_path = staging_parent / "devin-config.json"
+    try:
+        shutil.copytree(
+            workdir,
+            stage_workspace,
+            ignore=shutil.ignore_patterns("answer.json", "score.json", "run_result.json", "transcript.json", "transcript.atif.json", "agent.stdout", "agent.stderr"),
+        )
+        write_devin_config(config_path, stage_workspace, output_root)
+        command = [
+            str(devin), "--sandbox", "--permission-mode", "autonomous", "--process-model", "in-process",
+            "--model", model, "--config", str(config_path), "--print", "--prompt-file", str(stage_workspace / "prompt.md"),
+            "--export", str(export_path), "--respect-workspace-trust", "false",
+        ]
+        result = subprocess.run(command, cwd=stage_workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout_seconds, check=False)
+        (workdir / "agent.stdout").write_bytes(result.stdout)
+        (workdir / "agent.stderr").write_bytes(result.stderr)
+        copy_run_outputs(stage_workspace, workdir, export_path)
+        metrics = extract_atif_metrics(workdir / "transcript.atif.json")
+        if result.returncode != 0:
+            stderr_tail = result.stderr.decode("utf-8", "replace")[-1000:]
+            raise BenchmarkError(f"Devin CLI exited with status {result.returncode}: {stderr_tail}")
+        return {
+            "runner": "devin",
+            "requested_model": model,
+            "devin_version": devin_version,
+            "command_sha256": hashlib.sha256(("devin:" + model + ":sandbox:autonomous:in-process").encode()).hexdigest(),
+            "exit_status": result.returncode,
+            "answer_written": (workdir / "answer.json").is_file(),
+            "elapsed_seconds": time.time() - started,
+            "metrics": metrics,
+        }
+    finally:
+        shutil.rmtree(staging_parent, ignore_errors=True)
+
+
 def iter_run_dirs(out):
     rows = []
     for meta_path in Path(out).rglob("run_meta.json"):
@@ -712,12 +917,18 @@ def run_runs(args):
     config = load_config(args.config)
     if args.runner == "shell" and args.agent_command == "{prompt_file}":
         raise BenchmarkError("--runner shell requires --agent-command")
+    if args.runner == "devin":
+        devin = find_devin_binary(args.devin_bin)
+        devin_model = args.devin_model or config.get("devin_model_settings", {}).get("model", "swe-2-1-medium")
+        devin_preflight(devin, devin_model)
     out = Path(args.out)
     for workdir in iter_run_dirs(out):
         meta = load_run_meta(workdir)
         if args.condition and meta["condition"] not in args.condition:
             continue
         if args.program and meta["program"] not in args.program:
+            continue
+        if args.replicate and meta["replicate"] not in args.replicate:
             continue
         result_path = workdir / "run_result.json"
         previous = None
@@ -734,6 +945,8 @@ def run_runs(args):
         try:
             if args.runner == "anthropic":
                 result = run_anthropic(config, workdir, meta["program"], meta["condition"], args.api_key_file)
+            elif args.runner == "devin":
+                result = run_devin(config, workdir, out, args.devin_bin, args.devin_model)
             else:
                 result = run_shell_command(workdir, args.agent_command)
             result["error"] = None
@@ -895,6 +1108,10 @@ def report(args):
             "legible_used": metrics.get("legible_used"),
             "files_read": metrics.get("files_read", []),
             "answer_written": result.get("answer_written"),
+            "requested_model": result.get("requested_model") or result.get("model"),
+            "served_model_names": metrics.get("served_model_names"),
+            "devin_version": result.get("devin_version"),
+            "exit_status": result.get("exit_status"),
         })
 
     grouped = collections.defaultdict(list)
@@ -985,11 +1202,14 @@ def build_parser():
 
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--out", required=True)
-    run_parser.add_argument("--runner", choices=["anthropic", "shell"], default="anthropic")
+    run_parser.add_argument("--runner", choices=["anthropic", "devin", "shell"], default="devin")
     run_parser.add_argument("--agent-command", default="{prompt_file}")
+    run_parser.add_argument("--devin-bin")
+    run_parser.add_argument("--devin-model")
     run_parser.add_argument("--api-key-file")
     run_parser.add_argument("--condition", action="append")
     run_parser.add_argument("--program", action="append")
+    run_parser.add_argument("--replicate", type=int, action="append")
     run_parser.add_argument("--overwrite", action="store_true")
     run_parser.set_defaults(func=run_runs)
 

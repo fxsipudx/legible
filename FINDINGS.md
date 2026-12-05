@@ -146,7 +146,7 @@ Completed in v1: selective `--select` queries, compact query-specific file table
 
 Highest-value remaining work:
 
-- Execute the preregistered raw-vs-Legible agent benchmark now implemented under `bench/`. Measure input/output tokens, correctness, hallucinated structure, unknown handling, tool-result bytes, and source/artifact access. The byte-size probe is necessary evidence but not sufficient proof of agent value. The harness is ready, but this machine currently has no `ANTHROPIC_API_KEY` or agent CLI configured for a real model run.
+- Execute the preregistered raw-vs-Legible agent benchmark now implemented under `bench/`. Measure input/output tokens, correctness, hallucinated structure, unknown handling, tool-result bytes, and source/artifact access. The byte-size probe is necessary evidence but not sufficient proof of agent value. The Devin CLI runner is implemented and registered as the primary external-validity harness using SWE-2.1 Medium; execution is currently blocked only because the local Devin CLI is not authenticated.
 - Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.
 - Parse ORCA build metadata enough to generate or ingest `MCPAREA` provenance as explicit evidence.
 - Add explicit `--encoding` configuration for cases heuristic detection cannot settle, especially EBCDIC/CP930-family input.

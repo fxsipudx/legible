@@ -6,7 +6,7 @@ Files:
 
 - `benchmark.json` — machine-readable frozen task set, oracle, scoring checks, model settings, and decision rule
 - `PREREGISTRATION.md` — human-readable protocol and limitations
-- `run_benchmark.py` — fixture builder, Anthropic tool-use runner, shell-runner fallback, grader, and reporter
+- `run_benchmark.py` — fixture builder, Devin CLI runner, Anthropic tool-use runner, shell-runner fallback, grader, and reporter
 - `test_benchmark.py` — unit tests for config, scoring, prompts, decoding, and sandbox behavior
 
 ## Prepare fixtures
@@ -26,7 +26,48 @@ PROGRAM/CONDITION/repN/
 
 Each run directory is isolated and contains only the materials assigned to that condition.
 
-## Run with Anthropic
+## Run with Devin CLI (primary registered runner)
+
+Authenticate locally first. Do not paste credentials into this repository or conversation:
+
+```sh
+devin auth login
+# or, on this machine if devin is not on PATH:
+/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin auth login
+```
+
+If the CLI is installed inside Devin Desktop rather than on `PATH`, either pass `--devin-bin` or use the full binary path. The registered primary model is the exact Devin model UID `swe-2-1-medium` (SWE-2.1 Medium). The runner validates that UID against `devin models list` before starting.
+
+```sh
+python3 bench/run_benchmark.py run \
+  --out /tmp/legible-bench-run \
+  --runner devin
+python3 bench/run_benchmark.py report --out /tmp/legible-bench-run
+```
+
+On this machine, if `devin` is not on `PATH`:
+
+```sh
+python3 bench/run_benchmark.py run \
+  --out /tmp/legible-bench-run \
+  --runner devin \
+  --devin-bin '/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin'
+```
+
+For a single pilot session before paying for all 18 runs:
+
+```sh
+python3 bench/run_benchmark.py run \
+  --out /tmp/legible-bench-run \
+  --runner devin \
+  --program ORCBUPMAIN \
+  --condition select \
+  --replicate 1
+```
+
+Each Devin condition runs in a sandboxed fresh temporary workspace with subagents and external config/rule/skill imports disabled. The original repository and benchmark output tree are denied through read permissions. A complete run executes 18 isolated paid model sessions; confirm cost/ACU implications before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.atif.json`, `agent.stdout`, `agent.stderr`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
+
+## Run with Anthropic (secondary controlled harness)
 
 Set the key in the environment or in a local `chmod 600` key file. Never paste it into chat, shell command templates, prompts, or committed files:
 
@@ -48,7 +89,7 @@ python3 bench/run_benchmark.py run \
   --api-key-file /path/to/chmod-600-key-file
 ```
 
-The registered model is `claude-sonnet-4-6` at temperature zero. A complete run executes 18 isolated benchmark sessions and makes paid Anthropic API calls; confirm that cost before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.json`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
+The secondary controlled model is `claude-sonnet-4-6` at temperature zero. A complete run executes 18 isolated benchmark sessions and makes paid Anthropic API calls; confirm that cost before running. Results are written beside each run (`answer.json`, `run_result.json`, `transcript.json`, `score.json`) and aggregated in `summary.json` and `summary.csv`.
 
 ## Shell-runner fallback
 

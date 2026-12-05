@@ -89,5 +89,101 @@ class BenchmarkTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "answer.json").exists())
 
 
+    def test_extract_atif_metrics_final_totals_and_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.atif.json"
+            path.write_text(json.dumps({
+                "schema_version": "ATIF-v1.8",
+                "steps": [
+                    {
+                        "source": "agent",
+                        "message": "",
+                        "metrics": {"prompt_tokens": 10, "completion_tokens": 2},
+                        "tool_calls": [
+                            {"tool_call_id": "1", "function_name": "read", "arguments": {"path": "legible/ORCGM01.legible"}},
+                            {"tool_call_id": "2", "function_name": "exec", "arguments": {"command": "./tools/legible src/ORCGM01.CBL --select summary"}},
+                        ],
+                    }
+                ],
+                "final_metrics": {"total_prompt_tokens": 10, "total_completion_tokens": 2, "total_cached_tokens": 3, "total_cost_usd": 0.01},
+            }))
+            metrics = bench.extract_atif_metrics(path)
+            self.assertEqual(metrics["input_tokens"], 10)
+            self.assertEqual(metrics["output_tokens"], 2)
+            self.assertEqual(metrics["cached_tokens"], 3)
+            self.assertEqual(metrics["cost_usd"], 0.01)
+            self.assertTrue(metrics["artifact_opened"])
+            self.assertTrue(metrics["legible_used"])
+            self.assertEqual(metrics["tool_calls"], {"read": 1, "exec": 1})
+
+    def test_extract_atif_metrics_sums_steps_without_final(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "transcript.atif.json"
+            path.write_text(json.dumps({
+                "schema_version": "ATIF-v1.8",
+                "steps": [
+                    {"source": "agent", "message": "", "metrics": {"prompt_tokens": 10, "completion_tokens": 2}},
+                    {"source": "agent", "message": "", "metrics": {"prompt_tokens": 20, "completion_tokens": 3}},
+                ],
+            }))
+            metrics = bench.extract_atif_metrics(path)
+            self.assertEqual(metrics["input_tokens"], 30)
+            self.assertEqual(metrics["output_tokens"], 5)
+
+    def test_devin_config_isolated_and_disables_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            out = root / "benchmark-output"
+            out.mkdir()
+            config_path = root / "config.json"
+            bench.write_devin_config(config_path, workspace, out)
+            config = json.loads(config_path.read_text())
+            self.assertFalse(config["subagents_enabled"])
+            self.assertTrue(all(value is False for value in config["read_config_from"].values()))
+            self.assertIn(f"Read({bench.ROOT}/**)", config["permissions"]["deny"])
+            self.assertIn(f"Read({out.resolve()}/**)", config["permissions"]["deny"])
+            self.assertIn(f"Write({workspace.resolve()}/**)", config["permissions"]["allow"])
+
+
+    def test_run_devin_with_fake_cli_copies_outputs_and_extracts_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "devin"
+            fake.write_text("""#!/bin/sh
+if [ "$1" = auth ]; then echo 'Logged in'; exit 0; fi
+if [ "$1" = models ]; then echo '[{"id":"swe-2-1-medium"}]'; exit 0; fi
+if [ "$1" = version ]; then echo 'devin test-version'; exit 0; fi
+export_path=
+while [ $# -gt 0 ]; do
+  if [ "$1" = --export ]; then shift; export_path="$1"; fi
+  shift || break
+done
+printf '{"x": 1}\n' > answer.json
+cat > "$export_path" <<'EOF'
+{"schema_version":"ATIF-v1.8","agent":{"name":"devin","version":"test","model_name":"swe-2-1-medium"},"steps":[{"source":"agent","message":"","metrics":{"prompt_tokens":7,"completion_tokens":3},"tool_calls":[{"tool_call_id":"1","function_name":"exec","arguments":{"command":"./tools/legible src/X.CBL --select summary"}}]}]}
+EOF
+exit 0
+""")
+            fake.chmod(0o755)
+            workdir = root / "original-run"
+            workdir.mkdir()
+            (workdir / "prompt.md").write_text("test prompt")
+            output_root = root / "bench-out"
+            output_root.mkdir()
+            config = {"devin_model_settings": {"model": "swe-2-1-medium", "max_seconds_per_run": 5}}
+            result = bench.run_devin(config, workdir, output_root, str(fake))
+            self.assertEqual(result["exit_status"], 0)
+            self.assertEqual(result["devin_version"], "devin test-version")
+            self.assertTrue(result["answer_written"])
+            self.assertEqual(json.loads((workdir / "answer.json").read_text()), {"x": 1})
+            self.assertTrue((workdir / "transcript.atif.json").is_file())
+            self.assertEqual(result["metrics"]["input_tokens"], 7)
+            self.assertEqual(result["metrics"]["output_tokens"], 3)
+            self.assertEqual(result["metrics"]["served_model_names"], ["swe-2-1-medium"])
+            self.assertTrue(result["metrics"]["legible_used"])
+
+
 if __name__ == "__main__":
     unittest.main()

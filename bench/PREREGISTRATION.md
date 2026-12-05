@@ -1,7 +1,7 @@
 # Preregistered benchmark: raw COBOL vs Legible context
 
 Date: 2026-12-05
-Status: registered before any real model benchmark run
+Status: amended before any real model benchmark run; no model results existed when the Devin primary-runner amendment was registered
 Machine-readable source of truth: `bench/benchmark.json`
 
 This is a small-sample screening experiment, not a proof of generality.
@@ -76,26 +76,30 @@ Not available:
 
 ## Model and harness settings
 
-Registered settings:
+### Pre-run amendment: Devin as primary external-validity runner
 
-- provider: Anthropic
-- model: `claude-sonnet-4-6` (a fixed, documented model ID compatible with explicit `temperature: 0` in this harness; changing models is an amendment)
-- temperature: `0`
-- max output tokens per API step: `2048`
-- maximum tool-use steps: `30`
+No real model benchmark run had been executed when this amendment was registered. The primary registered runner is now Devin CLI because the practical product question is whether Legible helps a real agentic coding environment, not merely a minimal synthetic tool harness.
+
+Registered primary settings:
+
+- provider/runner: Devin CLI `3000.16.16` or newer compatible local CLI
+- requested exact model UID: `swe-2-1-medium` (display name SWE-2.1 Medium); the runner validates this string against `devin models list` before execution, and any correction to the exact UID before the first live run must be recorded as a pre-run correction rather than pooled silently
+- permission mode: `autonomous`
+- OS sandbox: enabled
+- process model: `in-process`
+- subagents: disabled through `subagents_enabled: false`
+- external rules/skills/config imports: disabled where supported (`agents_standard`, Cursor, Windsurf, Claude, Copilot, Codex, Kiro, OpenCode, Zed, and cloud imports)
 - maximum wall time per run: `1200` seconds
 - replicates per program/condition: `3`
 - fixed replicate-major interleaving of runs to reduce time-drift confounding
 
-The built-in harness exposes only controlled tools:
+Each Devin run executes in a fresh temporary workspace copied from the prepared isolated run directory. The original benchmark output tree and the Legible repository are denied through `Read(...)` rules. The runner exports an ATIF transcript, saves stdout/stderr, copies back only `answer.json` and the transcript, and records the requested model, command hash, exit status, wall time, and answer status.
 
-- `list_files`
-- `read_file`
-- `search_text`
-- `write_answer`
-- `run_legible` only in the `select` condition
+Token accounting uses ATIF `final_metrics.total_prompt_tokens` / `total_completion_tokens` when present; otherwise it sums per-step `metrics.prompt_tokens` / `completion_tokens`. If Devin's export schema does not expose token telemetry for a run, cost is reported as missing rather than inferred from wall time or file bytes.
 
-This design measures the context actually returned to the model and records Anthropic usage for every API step. The harness also records which files were read or matched, whether the full artifact was opened, which Legible selectors were used, tool-result bytes, API input/output tokens, wall time, and whether a valid answer was submitted.
+### Secondary controlled harness
+
+The Anthropic tool-use harness remains implemented as a secondary controlled mechanism benchmark. It exposes only `list_files`, `read_file`, `search_text`, `write_answer`, and `run_legible` in `select`, and records exact Anthropic API usage. Its original registered settings were provider Anthropic, model `claude-sonnet-4-6`, temperature `0`, max output tokens per API step `2048`, and maximum tool-use steps `30`. It is not required for the primary Devin conclusions.
 
 ## Scoring
 
@@ -103,7 +107,7 @@ This design measures the context actually returned to the model and records Anth
 - Set-valued fields receive partial credit for correct entries and symmetric penalties for extra entries, clipped to `[0, points]`.
 - Missing or malformed answers score zero for the missing fields.
 - Infrastructure failures are excluded once and rerun. Repeated infrastructure failures are reported separately.
-- Model failure to submit parseable JSON through `write_answer` scores zero.
+- Model failure to submit parseable JSON through `write_answer` or `answer.json` scores zero.
 
 Primary accuracy endpoint:
 
@@ -111,7 +115,7 @@ Primary accuracy endpoint:
 
 Primary cost endpoint:
 
-> sum of Anthropic `input_tokens` across all API steps
+> sum of input/prompt tokens across all model steps reported by the active registered runner; for Devin this means ATIF prompt-token telemetry
 
 Secondary measurements:
 
@@ -150,8 +154,10 @@ Otherwise the result is inconclusive or unfavorable. Exact ties neither pass nor
 
 - Two programs and three replicates can only detect large effects.
 - ORCA is public production code, so model pretraining contamination cannot be ruled out. Because conditions use the same model, this mostly affects absolute scores rather than differences.
-- Anthropic input tokens summed across steps are billed-context tokens, not unique bytes read; rereading the conversation in each step is inherent to the API.
-- The shell runner is only a portability fallback and does not provide token accounting or strict tool sandboxing. Registered conclusions require the Anthropic runner.
+- Prompt/input tokens summed across steps are billed-context tokens, not unique bytes read; rereading or resubmitting conversation state is inherent to agentic model use. Devin token accounting depends on exported ATIF telemetry and may be less transparent than direct provider API usage.
+- The shell runner is only a portability fallback and does not provide token accounting or strict tool sandboxing. It is not valid for registered conclusions. The Anthropic runner is a secondary controlled harness; the primary registered runner is Devin CLI.
+- Devin CLI is a real agent harness with its own prompts, tools, compaction, permissions, and model-serving behavior. Because the harness is held constant across conditions, this does not confound the raw/full/select comparison, but it does bound generalization: the primary claim is about Devin-style agents, not every possible agent harness.
+- Devin sandboxing reduces but does not eliminate all possible leakage. The benchmark therefore combines workspace isolation, deny rules, disabled imports/subagents, prompt instructions, exported transcripts, and post-run transcript audit rather than relying on any one control.
 - Fixtures copy only copybooks resolved by the target program, not the entire 2,471-file ORCA copy directory. This isolates target-program reasoning but understates repository-scale search noise.
 - This benchmark does not measure long-horizon maintenance tasks. It measures structural fact retrieval, unknown handling, and selective context use.
 
