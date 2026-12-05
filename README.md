@@ -94,12 +94,24 @@ Records are whitespace-separated key/value pairs. Values needing quoting use a c
 
 JSONL emits the same record families as one JSON object per line.
 
+## Agent benchmark
+
+`bench/` contains a preregistered small-screen experiment comparing raw COBOL, full Legible artifacts, and selective Legible queries on objective ORCA structural tasks. It builds isolated fixtures, runs an Anthropic tool-use harness when `ANTHROPIC_API_KEY` is available, grades exact answers deterministically, and reports token/context usage.
+
+```sh
+python3 bench/run_benchmark.py prepare --out /tmp/legible-bench-run
+python3 -m unittest bench/test_benchmark.py -v
+```
+
+See `bench/PREREGISTRATION.md` before interpreting or changing the experiment.
+
 ## Verification
 
 ```sh
 cargo fmt -- --check
 cargo test
 cargo build --release
+python3 -m unittest bench/test_benchmark.py -v
 target/release/legible corpora/orca/cobol/orca00/ORCGM01.CBL \
   --copy-path corpora/orca/cobol/copy \
   --out /tmp/orcgm01.legible

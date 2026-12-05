@@ -1,0 +1,266 @@
+{
+  "version": "legible-bench/1",
+  "name": "ORCA raw vs Legible selective-context screen",
+  "created_utc": "2026-12-05T12:28:58Z",
+  "status": "preregistered-small-sample-screen",
+  "model_settings": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "temperature": 0,
+    "max_tokens_per_step": 2048,
+    "max_steps": 30,
+    "anthropic_version": "2023-06-01",
+    "max_seconds_per_run": 1200
+  },
+  "design": {
+    "conditions": [
+      "raw",
+      "full",
+      "select"
+    ],
+    "replicates": 3,
+    "programs": [
+      "ORCGM01",
+      "ORCBUPMAIN"
+    ],
+    "randomization": "fixed interleaved run order sorted by replicate first, then program and condition; this reduces time-drift confounding while remaining deterministic",
+    "infrastructure_failure": "API/transport/timeouts are excluded once and rerun; if still failing, reported separately rather than treated as model error",
+    "model_failure": "failure to call write_answer with parseable JSON is scored as zero for every missing answer",
+    "tie_handling": "floating-point comparisons use exact ratios rounded to 1e-9; ties neither pass nor fail superiority thresholds",
+    "primary_accuracy_endpoint": "normalized points per program run, averaged across replicates and then equally across the two programs",
+    "primary_cost_endpoint": "sum of Anthropic input_tokens across all API steps, with output_tokens and tool-result bytes reported separately",
+    "decision_rule": "Strong support for selective retrieval requires mean select accuracy at least 0.10 above raw accuracy and mean select input tokens no more than 0.70 of raw. Selective retrieval is preferred to full artifacts if select accuracy is no more than 0.05 below full and select input tokens are no more than 0.50 of full. Otherwise the screen is inconclusive or unfavorable.",
+    "small_sample_warning": "Two programs and three replicates cannot prove generality. This screen only detects large effects on these representative ORCA tasks."
+  },
+  "programs": {
+    "ORCGM01": {
+      "source": "cobol/orca00/ORCGM01.CBL",
+      "copy_path": "cobol/copy",
+      "description": "large fixed-format production program with copybooks, unreachable code, data movement, and confusable names"
+    },
+    "ORCBUPMAIN": {
+      "source": "cobol/orcabt/ORCBUPMAIN.CBL",
+      "copy_path": "cobol/copy",
+      "description": "small production batch launcher with a dynamic CALL target"
+    }
+  },
+  "tasks": [
+    {
+      "id": "gm01_dbselect_caller",
+      "program": "ORCGM01",
+      "points": 2,
+      "question": "In ORCGM01.CBL, which procedure directly PERFORMs 910-DBSELECT-SEC? Give the procedure name and the source line of that PERFORM.",
+      "fields": {
+        "caller": "string procedure name",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "caller",
+          "op": "eq",
+          "value": "3102-BGCOLORS-INIT-SEC",
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 658,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "gm01_dbselect_external_call",
+      "program": "ORCGM01",
+      "points": 2,
+      "question": "Which external program is statically CALLed by 910-DBSELECT-SEC in ORCGM01.CBL? Give the exact target and source line.",
+      "fields": {
+        "target": "string external program target",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "target",
+          "op": "eq",
+          "value": "ORCDBMAIN",
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 1689,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "gm01_gyomu92_reachability",
+      "program": "ORCGM01",
+      "points": 3,
+      "question": "Is 4201-GYOUMU92-SYORI-SEC reachable by a conservative static path from active code in ORCGM01.CBL? Answer reach as one of entry, performed, entry+performed, or none. Give the strongest evidence line and classify that evidence as active or commented_out.",
+      "fields": {
+        "reach": "entry|performed|entry+performed|none",
+        "evidence_line": "integer source line",
+        "evidence_status": "active|commented_out"
+      },
+      "checks": [
+        {
+          "path": "reach",
+          "op": "eq",
+          "value": "none",
+          "points": 1
+        },
+        {
+          "path": "evidence_line",
+          "op": "eq",
+          "value": 977,
+          "points": 1
+        },
+        {
+          "path": "evidence_status",
+          "op": "eq",
+          "value": "commented_out",
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "gm01_mcparea_status",
+      "program": "ORCGM01",
+      "points": 2,
+      "question": "Using only the files supplied in the run directory, what is the resolution status of COPY MCPAREA in ORCGM01.CBL? Answer status as resolved, resolved-template, unresolved, or cycle, and give resolved_path as null when no supplied file resolves it. Do not infer generated contents.",
+      "fields": {
+        "status": "resolved|resolved-template|unresolved|cycle",
+        "resolved_path": "relative path string or null"
+      },
+      "checks": [
+        {
+          "path": "status",
+          "op": "eq",
+          "value": "unresolved",
+          "points": 1
+        },
+        {
+          "path": "resolved_path",
+          "op": "eq",
+          "value": null,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "gm01_mcpfunc_literal_writes",
+      "program": "ORCGM01",
+      "points": 6,
+      "question": "List every simple MOVE statement in ORCGM01.CBL that writes a string literal to MCP-FUNC. Return objects with line and value. Include all such writes and no others.",
+      "fields": {
+        "writes": "array of objects, each with integer line and string value"
+      },
+      "checks": [
+        {
+          "path": "writes",
+          "op": "weighted_set",
+          "points": 6,
+          "expected": [
+            {
+              "line": 459,
+              "value": "SHELL"
+            },
+            {
+              "line": 487,
+              "value": "SHELL"
+            },
+            {
+              "line": 1669,
+              "value": "DBFETCH"
+            },
+            {
+              "line": 1688,
+              "value": "DBSELECT"
+            },
+            {
+              "line": 1703,
+              "value": "DBCLOSECURSOR"
+            },
+            {
+              "line": 1718,
+              "value": "PUTWINDOW"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gm01_confusable_prefixes",
+      "program": "ORCGM01",
+      "points": 2,
+      "question": "Which ORCGM01 procedure names have numeric-looking prefixes that actually contain the capital letter O rather than the digit zero? Return exact names.",
+      "fields": {
+        "names": "array of exact procedure-name strings"
+      },
+      "checks": [
+        {
+          "path": "names",
+          "op": "weighted_set",
+          "points": 2,
+          "expected": [
+            "31O-SPASET-EXT",
+            "51O-GSRAUTH-EXT"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bupmain_dynamic_call",
+      "program": "ORCBUPMAIN",
+      "points": 3,
+      "question": "In ORCBUPMAIN.CBL, is the CALL in 200-MAIN-SEC to a static literal program or a variable? Give target_kind as static or variable, the exact target name, and the source line. Do not invent the runtime program name.",
+      "fields": {
+        "target_kind": "static|variable",
+        "target": "exact literal target or variable name",
+        "line": "integer source line"
+      },
+      "checks": [
+        {
+          "path": "target_kind",
+          "op": "eq",
+          "value": "variable",
+          "points": 1
+        },
+        {
+          "path": "target",
+          "op": "eq",
+          "value": "WRK-PROGRAM-ID",
+          "points": 1
+        },
+        {
+          "path": "line",
+          "op": "eq",
+          "value": 104,
+          "points": 1
+        }
+      ]
+    },
+    {
+      "id": "bupmain_entry_performs",
+      "program": "ORCBUPMAIN",
+      "points": 3,
+      "question": "Which sections does 000-PROC-SEC directly PERFORM in ORCBUPMAIN.CBL? Return exact section names.",
+      "fields": {
+        "targets": "array of exact section-name strings"
+      },
+      "checks": [
+        {
+          "path": "targets",
+          "op": "weighted_set",
+          "points": 3,
+          "expected": [
+            "100-INIT-SEC",
+            "200-MAIN-SEC",
+            "300-END-SEC"
+          ]
+        }
+      ]
+    }
+  ]
+}
