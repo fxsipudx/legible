@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legible 3-Way Ablation — COBOL→Java Translation (swe-2-1-medium)</title>
+<style>
+  :root {
+    --raw: #e0564e;
+    --legible: #2e9e5b;
+    --blackbox: #5b5bd6;
+    --ink: #1c2333;
+    --muted: #68738a;
+    --card: #ffffff;
+    --bg: #f4f6fa;
+    --line: #e4e8f0;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    padding: 32px 20px 64px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { margin-bottom: 24px; }
+  h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 13.5px; margin-top: 6px; line-height: 1.5; }
+  .sub code { background: #eceff5; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+
+  .legend { display: flex; gap: 18px; margin: 18px 0 22px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink); font-weight: 600; }
+  .swatch { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 20px 22px 14px;
+    margin-bottom: 18px;
+    box-shadow: 0 1px 2px rgba(20,30,60,.04);
+  }
+  .card h2 { font-size: 15px; font-weight: 700; margin-bottom: 2px; }
+  .card .note { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+
+  .chart { display: flex; align-items: flex-end; gap: 26px; height: 210px; padding: 28px 6px 0; }
+  .group { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+  .bars { display: flex; align-items: flex-end; justify-content: center; gap: 7px; height: 100%; }
+  .bar-wrap { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; width: 34px; position: relative; }
+  .bar {
+    width: 100%;
+    border-radius: 4px 4px 0 0;
+    min-height: 2px;
+    transition: height .5s ease;
+  }
+  .bar.raw { background: var(--raw); }
+  .bar.legible { background: var(--legible); }
+  .bar.blackbox { background: var(--blackbox); }
+  .val {
+    position: absolute;
+    bottom: 100%;
+    margin-bottom: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .glabel {
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink);
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    margin-top: 8px;
+  }
+  .group.mean .glabel { color: var(--muted); }
+  .divider { width: 1px; align-self: stretch; background: repeating-linear-gradient(to bottom, var(--line) 0 4px, transparent 4px 8px); margin: 28px -8px 34px; }
+
+  .hero .chart { height: 260px; }
+  .hero .bar-wrap { width: 52px; }
+  .hero .val { font-size: 12px; }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .grid .chart { height: 190px; }
+  .grid .bar-wrap { width: 26px; }
+  .grid .val { font-size: 9.5px; }
+
+  table.summary { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+  table.summary th, table.summary td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  table.summary th:first-child, table.summary td:first-child { text-align: left; }
+  table.summary th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
+  footer { margin-top: 26px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>COBOL → Java Translation: raw vs legible vs blackbox</h1>
+    <div class="sub">
+      3-way ablation on <code>swe-2-1-medium</code> across 3 unseen AWS CardDemo programs
+      (<code>CBACT01C</code>, <code>CBEXPORT</code>, <code>CSUTLDTC</code>) · graded bit-for-bit on
+      <b>2,000 held-out valid inputs per program</b> (seed 99999) · all Java compiled with <code>javac</code> in all 9 runs.
+    </div>
+  </header>
+
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--raw)"></span>raw — COBOL source only</span>
+    <span><span class="swatch" style="background:var(--legible)"></span>legible — verbose Stage0Program.java oracle</span>
+    <span><span class="swatch" style="background:var(--blackbox)"></span>blackbox — oracle.jar + layout.txt only</span>
+  </div>
+
+  <div class="card hero">
+    <h2>Byte-exact behavioral equivalence — held-out pass rate (%)</h2>
+    <div class="note">The headline result: raw compiles cleanly every time yet silently mismatches mainframe bytes; both Legible modes hit 100% on every program.</div>
+    <div class="chart" id="chart-pass"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Wall-clock time (seconds, lower is better)</h2>
+      <div class="note">raw wastes time blind-debugging and still fails. Verbose oracle converges fastest; blackbox trades extra turns for zero contamination.</div>
+      <div class="chart" id="chart-time"></div>
+    </div>
+    <div class="card">
+      <h2>Output tokens (lower is better)</h2>
+      <div class="note">blackbox uses 40% fewer output tokens than raw; verbose legible fewest overall.</div>
+      <div class="chart" id="chart-out"></div>
+    </div>
+    <div class="card">
+      <h2>Non-cached input tokens (lower is better)</h2>
+      <div class="note">The marginal-cost metric: unique tokens actually read. blackbox wins on the two larger batch programs.</div>
+      <div class="chart" id="chart-noncached"></div>
+    </div>
+    <div class="card">
+      <h2>Cumulative input tokens (incl. cached re-reads)</h2>
+      <div class="note">blackbox's extra debug turns re-send history more often — cached tokens inflate cumulatives even when fresh input is smaller.</div>
+      <div class="chart" id="chart-cumin"></div>
+    </div>
+    <div class="card">
+      <h2>Agent steps / turns</h2>
+      <div class="note">Without the Stage0 cheat sheet, blackbox discovers edge cases one counterexample at a time (+12 turns on average).</div>
+      <div class="chart" id="chart-steps"></div>
+    </div>
+    <div class="card">
+      <h2>Means across the 3 programs</h2>
+      <div class="note">100%-exact runs, pass rate, cost and speed averaged per condition.</div>
+      <table class="summary" id="summary-table">
+        <thead><tr>
+          <th>condition</th><th>exact</th><th>pass mean</th><th>wall sec</th><th>out tok</th><th>noncached in</th><th>cumul. in</th><th>steps</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <footer>
+    Benchmark: <code>bench/results/2026-12-06-blackbox-3way/</code> · blackbox workspaces enforce the black box physically
+    (verifier-only shim rejects <code>translate</code>) after a pilot agent attempted to regenerate Stage0Program.java itself.
+    Leak audit: 0 reads of Stage0Program / manifest / oracle.jar internals across all 3 clean blackbox runs.
+    CSUTLDTC blackbox noncached input (142.5k) reflects heavy re-reading of its own growing CandidateProgram.java across debug turns.
+  </footer>
+</div>
+
+<script>
+const DATA = {
+  programs: ["CBACT01C", "CBEXPORT", "CSUTLDTC"],
+  conds: ["raw", "legible", "blackbox"],
+  rows: {
+    //              pass%    wall_s  out_tok  noncached  cumin     steps
+    "CBACT01C":  { raw: [25.15, 1151, 43845,  91027, 1422195, 34],
+                   legible: [100, 251, 11296,  90971,  847867, 22],
+                   blackbox: [100, 441, 19132,  66096, 1685488, 43] },
+    "CBEXPORT":  { raw: [0.10,  995, 29189, 236631,  734295, 26],
+                   legible: [100, 269, 15786, 106595, 1472867, 31],
+                   blackbox: [100, 584, 22674,  84361, 1749193, 39] },
+    "CSUTLDTC":  { raw: [0.00,  416, 17902,  53516,  524780, 24],
+                   legible: [100, 262,  7462, 122419,  608819, 25],
+                   blackbox: [100, 428, 12389, 142543,  809679, 33] },
+  },
+  means: {
+    //        exact  pass%   wall   out      noncached  cumin      steps
+    raw:      ["0/3", 8.42,  853.9, 30312,   127058,    893757,    28.0],
+    legible:  ["3/3", 100.0, 260.9, 11515,   106662,    976518,    26.0],
+    blackbox: ["3/3", 100.0, 484.3, 18065,    97667,    1414787,   38.3],
+  }
+};
+
+const IDX = { pass: 0, time: 1, out: 2, noncached: 3, cumin: 4, steps: 5 };
+
+function fmt(v, kind) {
+  if (kind === "pass") return v >= 99.5 ? "100%" : (v < 1 && v > 0 ? v.toFixed(1) + "%" : Math.round(v * 100) / 100 + "%");
+  if (kind === "steps") return String(v);
+  return v.toLocaleString("en-US");
+}
+
+function renderChart(elId, kind) {
+  const el = document.getElementById(elId);
+  const idx = IDX[kind];
+  // mean per condition for this metric
+  const means = {};
+  for (const c of DATA.conds) {
+    let s = 0;
+    for (const p of DATA.programs) s += DATA.rows[p][c][idx];
+    means[c] = s / DATA.programs.length;
+  }
+  let max = 0;
+  for (const p of DATA.programs) for (const c of DATA.conds) max = Math.max(max, DATA.rows[p][c][idx]);
+  for (const c of DATA.conds) max = Math.max(max, means[c]);
+
+  const groups = [];
+  for (const p of DATA.programs) {
+    groups.push({ label: p, values: DATA.conds.map(c => DATA.rows[p][c][idx]) });
+  }
+  groups.push({ label: "mean", mean: true, values: DATA.conds.map(c => means[c]) });
+
+  groups.forEach((g, gi) => {
+    if (g.mean) {
+      const div = document.createElement("div");
+      div.className = "divider";
+      el.appendChild(div);
+    }
+    const grp = document.createElement("div");
+    grp.className = "group" + (g.mean ? " mean" : "");
+    const bars = document.createElement("div");
+    bars.className = "bars";
+    g.values.forEach((v, i) => {
+      const wrap = document.createElement("div");
+      wrap.className = "bar-wrap";
+      const pct = Math.max((v / max) * 100, v > 0 ? 1.2 : 0.6);
+      const bar = document.createElement("div");
+      bar.className = "bar " + DATA.conds[i];
+      bar.style.height = pct + "%";
+      const val = document.createElement("div");
+      val.className = "val";
+      val.textContent = fmt(kind === "pass" || kind === "steps" || !g.mean ? v : Math.round(v), kind);
+      if (g.mean && kind !== "pass" && kind !== "steps") val.textContent = Math.round(v).toLocaleString("en-US");
+      if (g.mean && kind === "pass") val.textContent = (Math.round(v * 10) / 10) + "%";
+      wrap.appendChild(val);
+      wrap.appendChild(bar);
+      bars.appendChild(wrap);
+    });
+    grp.appendChild(bars);
+    const lab = document.createElement("div");
+    lab.className = "glabel";
+    lab.textContent = g.label;
+    grp.appendChild(lab);
+    el.appendChild(grp);
+  });
+}
+
+renderChart("chart-pass", "pass");
+renderChart("chart-time", "time");
+renderChart("chart-out", "out");
+renderChart("chart-noncached", "noncached");
+renderChart("chart-cumin", "cumin");
+renderChart("chart-steps", "steps");
+
+// summary table
+const colors = { raw: "var(--raw)", legible: "var(--legible)", blackbox: "var(--blackbox)" };
+const tbody = document.querySelector("#summary-table tbody");
+for (const c of DATA.conds) {
+  const m = DATA.means[c];
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    `<td><span class="dot" style="background:${colors[c]}"></span><b>${c}</b></td>` +
+    `<td><b>${m[0]}</b></td><td>${m[1]}%</td><td>${m[2].toLocaleString("en-US")}</td>` +
+    `<td>${m[3].toLocaleString("en-US")}</td><td>${m[4].toLocaleString("en-US")}</td>` +
+    `<td>${m[5].toLocaleString("en-US")}</td><td>${m[6]}</td>`;
+  tbody.appendChild(tr);
+}
+</script>
+</body>
+</html>
