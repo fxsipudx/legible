@@ -198,6 +198,7 @@ pub struct LayoutItem {
     pub usage: Option<Usage>,
     pub effective_usage: Usage,
     pub occurs: u32,
+    pub min_occurs: Option<usize>,
     pub stride: usize,
     pub depending_on: Option<String>,
     pub indexed_by: Vec<String>,
@@ -239,6 +240,8 @@ impl LayoutItem {
 pub struct FileLayout {
     pub select_name: String,
     pub assign: Option<String>,
+    pub assign_kind: Option<String>,
+    pub organization: String,
     pub status: Option<String>,
     pub record_root: Option<usize>,
     pub record_len: usize,
@@ -469,6 +472,13 @@ pub fn parse_layout(expanded: &ExpandedSource) -> Layout {
             .unwrap_or(0);
         layout.files.push(FileLayout {
             assign: selects.get(&fd).and_then(|select| select.assign.clone()),
+            assign_kind: selects
+                .get(&fd)
+                .and_then(|select| select.assign_kind.clone()),
+            organization: selects
+                .get(&fd)
+                .and_then(|select| select.organization.clone())
+                .unwrap_or_else(|| "SEQUENTIAL".to_string()),
             status: selects.get(&fd).and_then(|select| select.status.clone()),
             select_name: fd,
             record_root,
@@ -485,6 +495,13 @@ pub fn parse_layout(expanded: &ExpandedSource) -> Layout {
             assign: selects
                 .get(&select)
                 .and_then(|select| select.assign.clone()),
+            assign_kind: selects
+                .get(&select)
+                .and_then(|select| select.assign_kind.clone()),
+            organization: selects
+                .get(&select)
+                .and_then(|select| select.organization.clone())
+                .unwrap_or_else(|| "SEQUENTIAL".to_string()),
             status: selects
                 .get(&select)
                 .and_then(|select| select.status.clone()),
@@ -524,6 +541,7 @@ fn add_implicit_host_items(layout: &mut Layout) {
             usage: Some(usage),
             effective_usage: usage,
             occurs: 1,
+            min_occurs: None,
             stride: 0,
             depending_on: None,
             indexed_by: Vec::new(),
@@ -660,6 +678,8 @@ fn find_division(tokens: &[Token], name: &str) -> Option<usize> {
 #[derive(Default)]
 struct SelectClauses {
     assign: Option<String>,
+    assign_kind: Option<String>,
+    organization: Option<String>,
     status: Option<String>,
 }
 
@@ -684,8 +704,54 @@ fn parse_select_clauses(
                     if tokens[value_index].text == "TO" {
                         value_index += 1;
                     }
-                    if value_index < tokens.len() {
-                        clauses.assign = Some(tokens[value_index].text.to_string());
+                    let mut external = false;
+                    if tokens
+                        .get(value_index)
+                        .is_some_and(|token| token.text == "EXTERNAL")
+                    {
+                        external = true;
+                        value_index += 1;
+                    }
+                    if let Some(value) = tokens.get(value_index) {
+                        clauses.assign = Some(value.text.to_string());
+                        clauses.assign_kind = Some(
+                            if value.kind == TokenKind::StringLit {
+                                "literal"
+                            } else if external {
+                                "external"
+                            } else {
+                                "ddname"
+                            }
+                            .to_string(),
+                        );
+                    }
+                }
+                if tokens[j].text == "ORGANIZATION" {
+                    let mut value_index = j + 1;
+                    if tokens
+                        .get(value_index)
+                        .is_some_and(|token| token.text == "IS")
+                    {
+                        value_index += 1;
+                    }
+                    match tokens.get(value_index).map(|token| token.text.as_str()) {
+                        Some("LINE")
+                            if tokens
+                                .get(value_index + 1)
+                                .is_some_and(|token| token.text == "SEQUENTIAL") =>
+                        {
+                            clauses.organization = Some("LINE-SEQUENTIAL".to_string());
+                        }
+                        Some("SEQUENTIAL") => {
+                            clauses.organization = Some("SEQUENTIAL".to_string());
+                        }
+                        Some("INDEXED") => {
+                            clauses.organization = Some("INDEXED".to_string());
+                        }
+                        Some("RELATIVE") => {
+                            clauses.organization = Some("RELATIVE".to_string());
+                        }
+                        _ => {}
                     }
                 }
                 if tokens[j].text == "FILE"
@@ -887,6 +953,7 @@ impl<'a> LayoutParser<'a> {
             usage: parsed.usage,
             effective_usage: Usage::Display,
             occurs: parsed.occurs.max(1),
+            min_occurs: parsed.min_occurs,
             stride: 0,
             depending_on: parsed.depending_on,
             indexed_by: parsed.indexed_by,
@@ -915,6 +982,7 @@ struct ParsedClauses {
     pic: Option<PicSpec>,
     usage: Option<Usage>,
     occurs: u32,
+    min_occurs: Option<usize>,
     depending_on: Option<String>,
     indexed_by: Vec<String>,
     redefines: Option<String>,
@@ -928,6 +996,7 @@ impl ParsedClauses {
             pic: None,
             usage: None,
             occurs: 1,
+            min_occurs: None,
             depending_on: None,
             indexed_by: Vec::new(),
             redefines: None,
@@ -972,6 +1041,7 @@ impl ParsedClauses {
                                     tokens.get(i + 3).map(|token| token.text.parse::<u32>())
                                 {
                                     max_count = second_count;
+                                    out.min_occurs = Some(first_count as usize);
                                 }
                             }
                             out.occurs = max_count.max(1);

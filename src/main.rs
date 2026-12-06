@@ -13,7 +13,7 @@ fn usage() -> ! {
     eprintln!("  legible --index-dir DIR --index-query QUERY [--index-query QUERY]... [--format text|jsonl] [--out FILE]");
     eprintln!("  legible translate <program.cbl> --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--package PKG]");
     eprintln!("  legible translate --batch DIR --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N]");
-    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--standalone-candidate] [--javac PATH] [--java PATH]");
+    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--javac PATH] [--java PATH]");
     process::exit(2);
 }
 
@@ -519,6 +519,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     let mut runs = 2000usize;
     let mut seed = 1u64;
     let mut standalone = false;
+    let mut valid_only = false;
     let mut javac: Option<PathBuf> = None;
     let mut java: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -552,6 +553,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
                 });
             }
             "--standalone-candidate" => standalone = true,
+            "--valid-only" => valid_only = true,
             "--javac" => {
                 i += 1;
                 if i >= args.len() {
@@ -658,6 +660,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         .arg(runs.to_string())
         .arg("--seed")
         .arg(seed.to_string())
+        .args(valid_only.then_some("--valid-only"))
         .current_dir(&dir)
         .output()
     {

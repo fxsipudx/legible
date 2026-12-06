@@ -462,7 +462,7 @@ fn perform_evaluate_file_call_trace_and_standalone_candidate() {
         "LINKAGE:4e4e472021201f22202020202020202020202020\n",
         "TRACE:DISPLAY:I\n",
         "TRACE:OPEN:INFILE:INPUT\n",
-        "TRACE:READ:INFILE:20322048\n",
+        "TRACE:READ:INFILE:302e552e\n",
         "TRACE:CLOSE:INFILE\n",
         "TRACE:OPEN:OUTFILE:OUTPUT\n",
         "TRACE:WRITE:OUTFILE:4220202020202020\n",
@@ -832,4 +832,428 @@ fn cobol_semantics_entry_odo_file_status_hex_and_verbose_conditions() {
         ),
         "concrete semantic runtime output differed"
     );
+}
+
+#[test]
+fn call_using_odo_group_uses_dynamic_runtime_length() {
+    let dir = temp_dir("dynamic-odo-call");
+    let program = dir.join("ODODYN.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. ODODYN.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ODO.
+           05  WS-LEN PIC 9(2) VALUE 03.
+           05  WS-TEXT.
+               10  WS-CHAR PIC X OCCURS 0 TO 10 TIMES
+                   DEPENDING ON WS-LEN.
+       PROCEDURE DIVISION.
+           MOVE 'ABCDEFGHIJ' TO WS-TEXT
+           CALL 'SUBPROG' USING WS-ODO
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate dynamic ODO program failed");
+    let stage0 = fs::read_to_string(out_dir.join("Stage0Program.java")).unwrap();
+    assert!(
+        stage0.contains("Math.max(0, Math.min(10"),
+        "dynamic OCCURS length expression missing"
+    );
+    let manifest = fs::read_to_string(out_dir.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("\"min_occurs\":0"),
+        "minimum OCCURS bound missing from manifest"
+    );
+
+    let verified = verify_java(&out_dir, 5, false);
+    assert_success(&verified, "dynamic ODO program failed verify-java");
+
+    let driver = r#"public class OdoDriver {
+  public static void main(String[] args) {
+    ProgramContext ctx = new ProgramContext();
+    ctx.env = new HostEnv(1L);
+    new Stage0Program().execute(ctx);
+    for (String event : ctx.env.trace) System.out.println("TRACE:" + event);
+  }
+}
+"#;
+    let exact = compile_and_run_driver(&dir, &out_dir, "OdoDriver", driver);
+    assert_eq!(exact, "TRACE:CALL:SUBPROG:3033414243\n");
+}
+
+fn cobc_tool() -> Option<PathBuf> {
+    let bundled = PathBuf::from("/tmp/legible-cobc-env/bin/cobc");
+    if bundled.exists() {
+        return Some(bundled);
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("cobc"))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+fn billing_record(
+    kind: char,
+    account: &str,
+    qty_cents: u32,
+    rate_cents: u32,
+    adj_cents: i32,
+    code: char,
+) -> String {
+    let mut acct = account.chars().take(8).collect::<String>();
+    while acct.len() < 8 {
+        acct.push(' ');
+    }
+    let sign = if adj_cents < 0 { '-' } else { '+' };
+    format!(
+        "{kind}{acct}{qty_cents:05}{rate_cents:04}{sign}{:05}{code}",
+        adj_cents.abs()
+    )
+}
+
+const BATCH_BILLING_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. BILLING.
+       ENVIRONMENT DIVISION.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT IN-FILE ASSIGN TO "input.dat"
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS WS-IN-STATUS.
+           SELECT OUT-FILE ASSIGN TO "output.dat"
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS WS-OUT-STATUS.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  IN-FILE.
+       01  IN-REC.
+           05  IN-TYPE                PIC X.
+               88  TYPE-STANDARD      VALUE "A".
+               88  TYPE-ADJUSTMENT    VALUE "B".
+           05  IN-ACCOUNT             PIC X(8).
+           05  IN-QTY                 PIC 9(3)V99.
+           05  IN-RATE                PIC 9(2)V99.
+           05  IN-ADJUSTMENT          PIC S9(3)V99
+               SIGN IS LEADING SEPARATE.
+           05  IN-CODE                PIC X.
+               88  PREMIUM-CODE       VALUE "P".
+               88  EXEMPT-CODE        VALUE "E".
+           05  FILLER                 PIC X(39).
+       FD  OUT-FILE.
+       01  OUT-REC.
+           05  OUT-ACCOUNT            PIC X(8).
+           05  OUT-CLASS              PIC X.
+           05  OUT-BASE               PIC 9(7)V99.
+           05  OUT-TAX                PIC 9(5)V99.
+           05  OUT-NET                PIC S9(7)V99
+               SIGN IS LEADING SEPARATE.
+           05  OUT-FLAG               PIC X.
+           05  OUT-BODY               PIC X(40).
+       WORKING-STORAGE SECTION.
+       01  WS-IN-STATUS               PIC X(2).
+       01  WS-OUT-STATUS              PIC X(2).
+       01  WS-EOF-FLAG                PIC X VALUE "N".
+           88  END-OF-FILE            VALUE "Y".
+       01  WS-QTY-PACKED              PIC S9(5)V99 COMP-3.
+       01  WS-RATE-PACKED             PIC S9(4)V99 COMP-3.
+       01  WS-ADJ-PACKED              PIC S9(5)V99 COMP-3.
+       01  WS-BASE                    PIC S9(7)V99 COMP-3.
+       01  WS-TAX                     PIC S9(7)V99 COMP-3.
+       01  WS-GROSS                   PIC S9(8)V99 COMP-3.
+       01  WS-NET                     PIC S9(8)V99 COMP-3.
+       01  WS-UNROUNDED               PIC S9(7)V99 COMP-3.
+       01  WS-ROUNDED                 PIC S9(7)V99 COMP-3.
+       01  WS-FEE                     PIC S9(7)V99 COMP-3.
+       01  WS-ROUND-DELTA             PIC S9(7)V99 COMP-3.
+       01  WS-TOTAL-NET               PIC S9(9)V99 COMP-3.
+       01  WS-TOTAL-RAW REDEFINES WS-TOTAL-NET
+                                      PIC X(6).
+       01  WS-AVERAGE                 PIC S9(7)V99 COMP-3.
+       01  WS-COUNT                   PIC 9(5) VALUE ZERO.
+       01  WS-IDX                     PIC 9 VALUE 1.
+       01  WS-RATE-TABLE.
+           05  WS-RATE-ENTRY          PIC S9(4)V99 COMP-3
+               OCCURS 3 TIMES.
+       01  WS-CLASS                   PIC X VALUE SPACE.
+       01  WS-FLAG                    PIC X VALUE SPACE.
+       01  WS-DISPLAY-COUNT           PIC 9(5).
+       PROCEDURE DIVISION.
+       MAIN-CONTROL.
+           PERFORM INIT-PROGRAM THRU INIT-EXIT
+           OPEN INPUT IN-FILE
+           OPEN OUTPUT OUT-FILE
+           PERFORM UNTIL END-OF-FILE
+             READ IN-FILE
+               AT END
+                 MOVE "Y" TO WS-EOF-FLAG
+               NOT AT END
+                 PERFORM PROCESS-RECORD THRU PROCESS-EXIT
+             END-READ
+           END-PERFORM
+           PERFORM FINALIZE-PROGRAM THRU FINAL-EXIT
+           STOP RUN.
+       INIT-PROGRAM.
+           MOVE ZERO TO WS-TOTAL-NET
+           MOVE ZERO TO WS-COUNT
+           MOVE "N" TO WS-EOF-FLAG
+           MOVE 1 TO WS-IDX.
+       INIT-SECOND.
+           MOVE SPACES TO OUT-REC.
+       INIT-EXIT.
+           CONTINUE.
+       PROCESS-RECORD.
+           MOVE IN-QTY TO WS-QTY-PACKED
+           MOVE IN-RATE TO WS-RATE-PACKED
+           MOVE IN-ADJUSTMENT TO WS-ADJ-PACKED
+           PERFORM VARYING WS-IDX FROM 1 BY 1 UNTIL WS-IDX > 3
+             MOVE WS-RATE-PACKED TO WS-RATE-ENTRY(WS-IDX)
+           END-PERFORM
+           MOVE WS-RATE-ENTRY(3) TO WS-RATE-PACKED
+           COMPUTE WS-BASE = WS-QTY-PACKED * WS-RATE-PACKED
+           ADD WS-ADJ-PACKED TO WS-BASE
+           EVALUATE IN-TYPE
+             WHEN "A"
+               COMPUTE WS-TAX ROUNDED = WS-BASE * 0.075
+               MOVE "S" TO WS-CLASS
+             WHEN "B"
+               COMPUTE WS-TAX = WS-BASE * 0.025
+               MOVE "J" TO WS-CLASS
+             WHEN OTHER
+               MOVE ZERO TO WS-TAX
+               MOVE "X" TO WS-CLASS
+           END-EVALUATE
+           IF PREMIUM-CODE
+             MULTIPLY WS-BASE BY 0.015 GIVING WS-FEE ROUNDED
+             MOVE "P" TO WS-FLAG
+           ELSE
+             IF EXEMPT-CODE
+               MOVE ZERO TO WS-FEE
+               MOVE "E" TO WS-FLAG
+             ELSE
+               MULTIPLY WS-BASE BY 0.005 GIVING WS-FEE
+               MOVE "N" TO WS-FLAG
+             END-IF
+           END-IF
+           ADD WS-BASE WS-TAX GIVING WS-GROSS
+           SUBTRACT WS-FEE FROM WS-GROSS GIVING WS-NET
+           DIVIDE WS-BASE BY 8 GIVING WS-UNROUNDED
+           DIVIDE WS-BASE BY 8 GIVING WS-ROUNDED ROUNDED
+           SUBTRACT WS-UNROUNDED FROM WS-ROUNDED GIVING WS-ROUND-DELTA
+           ADD WS-ROUND-DELTA TO WS-FEE
+           ADD WS-NET TO WS-TOTAL-NET
+           ADD 1 TO WS-COUNT
+           PERFORM WRITE-RECORD THRU WRITE-EXIT.
+       PROCESS-EXIT.
+           CONTINUE.
+       WRITE-RECORD.
+           MOVE SPACES TO OUT-REC
+           MOVE IN-ACCOUNT TO OUT-ACCOUNT
+           MOVE WS-CLASS TO OUT-CLASS
+           MOVE WS-BASE TO OUT-BASE
+           MOVE WS-TAX TO OUT-TAX
+           MOVE WS-NET TO OUT-NET
+           MOVE WS-FLAG TO OUT-FLAG
+           STRING IN-ACCOUNT IN-TYPE OUT-BASE OUT-TAX
+             INTO OUT-BODY
+           WRITE OUT-REC.
+       WRITE-EXIT.
+           CONTINUE.
+       FINALIZE-PROGRAM.
+           MOVE WS-COUNT TO WS-DISPLAY-COUNT
+           IF WS-COUNT > ZERO
+             COMPUTE WS-AVERAGE ROUNDED = WS-TOTAL-NET / WS-COUNT
+           ELSE
+             MOVE ZERO TO WS-AVERAGE
+             MOVE 4 TO RETURN-CODE
+           END-IF
+           DISPLAY "COUNT=" WS-DISPLAY-COUNT "|"
+           DISPLAY "NET=" WS-TOTAL-NET "|"
+           DISPLAY "AVG=" WS-AVERAGE "|"
+           CLOSE IN-FILE
+           CLOSE OUT-FILE.
+       FINAL-EXIT.
+           CONTINUE.
+"#;
+
+#[test]
+fn stage0_matches_gnucobol_cobc_bit_for_bit_on_batch_transactions() {
+    let Some(cobc) = cobc_tool() else {
+        eprintln!("skipping cobc differential test: cobc not installed");
+        return;
+    };
+    if Path::new("/tmp/legible-cobc-env/bin/cobc").exists() {
+        assert_eq!(cobc, PathBuf::from("/tmp/legible-cobc-env/bin/cobc"));
+    }
+
+    let dir = temp_dir("cobc-differential");
+    let program = dir.join("billing.cbl");
+    fs::write(&program, BATCH_BILLING_COBOL).unwrap();
+    let native = dir.join("billing-native");
+    let compile = run({
+        let mut command = Command::new(&cobc);
+        command.arg("-x").arg(&program).arg("-o").arg(&native);
+        command
+    });
+    assert_success(&compile, "cobc native compile failed");
+
+    let out_dir = dir.join("out");
+    let translated = translate(&program, &out_dir);
+    assert_success(&translated, "translate billing program failed");
+    assert!(String::from_utf8_lossy(&translated.stdout).contains("unhandled=0"));
+    let verified = verify_java(&out_dir, 5, false);
+    assert_success(
+        &verified,
+        "generated billing Java failed compile/fuzz smoke test",
+    );
+
+    let mut cases: Vec<(String, Vec<String>, bool, bool)> = Vec::new();
+    cases.push(("empty".into(), vec![], false, true));
+    cases.push((
+        "positive".into(),
+        vec![billing_record('A', "ACCT0001", 1234, 250, 123, 'P')],
+        false,
+        true,
+    ));
+    cases.push((
+        "negative-adjustment".into(),
+        vec![billing_record('B', "ACCT0002", 1000, 1250, -5000, 'N')],
+        false,
+        true,
+    ));
+    cases.push((
+        "zero".into(),
+        vec![billing_record('A', "ACCT0003", 0, 0, 0, 'E')],
+        false,
+        true,
+    ));
+    cases.push((
+        "round-half".into(),
+        vec![billing_record('A', "ACCT0004", 1, 100, 0, 'N')],
+        false,
+        true,
+    ));
+    cases.push((
+        "round-boundary".into(),
+        vec![billing_record('B', "ACCT0005", 125, 100, 1, 'N')],
+        false,
+        true,
+    ));
+    cases.push((
+        "negative-net".into(),
+        vec![billing_record('B', "ACCT0006", 100, 100, -99999, 'P')],
+        false,
+        true,
+    ));
+    cases.push((
+        "other-type".into(),
+        vec![billing_record('C', "ACCT0007", 99999, 9999, 12345, 'P')],
+        false,
+        true,
+    ));
+    cases.push((
+        "crlf".into(),
+        vec![billing_record('A', "CRLF0001", 222, 333, -11, 'E')],
+        true,
+        true,
+    ));
+    cases.push(("shortline".into(), vec!["ASHRT1".into()], false, true));
+    let mut exact_width = billing_record('A', "WIDE0001", 222, 333, -11, 'E');
+    while exact_width.len() < 64 {
+        exact_width.push('X');
+    }
+    cases.push(("exact-width".into(), vec![exact_width], false, true));
+    cases.push((
+        "multi3".into(),
+        vec![
+            billing_record('A', "M0000001", 1234, 250, 123, 'P'),
+            billing_record('B', "M0000002", 1, 100, 0, 'N'),
+            billing_record('C', "M0000003", 0, 9999, -1, 'E'),
+        ],
+        false,
+        true,
+    ));
+    for n in 0..13u32 {
+        let mut rows = Vec::new();
+        for j in 0..(1 + n % 5) {
+            let kind = ['A', 'B', 'C'][((n + j) % 3) as usize];
+            let code = ['P', 'E', 'N'][((n + 2 * j) % 3) as usize];
+            rows.push(billing_record(
+                kind,
+                &format!("N{n:02}{j:02}X"),
+                (n * 733 + j * 197) % 100000,
+                (n * 37 + j * 113) % 10000,
+                ((n * 991 + j * 313) % 199999) as i32 - 99999,
+                code,
+            ));
+        }
+        cases.push((format!("generated-{n}"), rows, n % 2 == 0, n % 3 != 0));
+    }
+    assert_eq!(cases.len(), 25);
+
+    let classes = out_dir.join("classes");
+    for (index, (name, rows, crlf, final_newline)) in cases.iter().enumerate() {
+        let case_dir = dir.join("cases").join(format!("{index:02}-{name}"));
+        fs::create_dir_all(&case_dir).unwrap();
+        let newline = if *crlf { "\r\n" } else { "\n" };
+        let mut input = rows.join(newline);
+        if *final_newline && !rows.is_empty() {
+            input.push_str(newline);
+        }
+        fs::write(case_dir.join("input.dat"), input).unwrap();
+
+        let native_run = run({
+            let mut command = Command::new(&native);
+            command.current_dir(&case_dir);
+            command
+        });
+        fs::rename(
+            case_dir.join("output.dat"),
+            case_dir.join("native-output.dat"),
+        )
+        .unwrap_or_else(|err| panic!("native output missing in {name}: {err}"));
+        let stage_run = run({
+            let mut command = Command::new(java_tool("java"));
+            command
+                .arg("-XX:-UsePerfData")
+                .arg("-cp")
+                .arg(&classes)
+                .arg("EquivalenceHarness")
+                .arg("--disk-run")
+                .arg("stage0")
+                .arg("--file")
+                .arg("IN-FILE=input.dat")
+                .arg("--file")
+                .arg("OUT-FILE=output.dat")
+                .arg("--stdout")
+                .arg("stage-stdout.bin")
+                .current_dir(&case_dir);
+            command
+        });
+
+        let native_output = fs::read(case_dir.join("native-output.dat")).unwrap();
+        let stage_output = fs::read(case_dir.join("output.dat")).unwrap();
+        let stage_stdout = fs::read(case_dir.join("stage-stdout.bin")).unwrap();
+        assert_eq!(
+            native_run.status.code().unwrap_or(-1),
+            stage_run.status.code().unwrap_or(-1),
+            "exit code differed in case {name}; native stdout={:?} stage stdout={:?} runner stdout={} runner stderr={}",
+            String::from_utf8_lossy(&native_run.stdout),
+            String::from_utf8_lossy(&stage_stdout),
+            String::from_utf8_lossy(&stage_run.stdout),
+            String::from_utf8_lossy(&stage_run.stderr)
+        );
+        assert_eq!(
+            native_output, stage_output,
+            "output.dat bytes differed in case {name}"
+        );
+        assert_eq!(
+            native_run.stdout, stage_stdout,
+            "DISPLAY stdout differed in case {name}"
+        );
+    }
 }

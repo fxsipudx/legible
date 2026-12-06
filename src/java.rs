@@ -1537,6 +1537,41 @@ impl<'a> Gen<'a> {
         })
     }
 
+    fn dynamic_odo_len(&mut self, access: &Access) -> Option<String> {
+        let item = &self.layout.items[access.item];
+        if item.children.is_empty() {
+            return None;
+        }
+        let mut descendants = Vec::new();
+        collect_descendants_in_order(self.layout, access.item, &mut descendants);
+        let odo_index = descendants
+            .iter()
+            .copied()
+            .rev()
+            .find(|index| self.layout.items[*index].depending_on.is_some())?;
+        let odo_item = &self.layout.items[odo_index];
+        let relative_offset = odo_item.byte_offset.checked_sub(item.byte_offset)?;
+        let depending = odo_item.depending_on.as_ref()?;
+        let mut parts = depending.split(" OF ").map(str::trim);
+        let name = parts.next()?;
+        let qualifiers = parts.map(canonical_name).collect::<Vec<_>>();
+        let reference = DataRef {
+            name: canonical_name(name),
+            qualifiers,
+            subscripts: Vec::new(),
+            refmod: None,
+        };
+        let odo_access = self.resolve_access(&reference)?;
+        let odo_value = self.numeric_read(&odo_access);
+        let min = odo_item.min_occurs.unwrap_or(0);
+        let max = odo_item.occurs.max(1);
+        let stride = odo_item.stride.max(1);
+        Some(format!(
+            "{} + Math.max({}, Math.min({}, ({}).intValue())) * {}",
+            relative_offset, min, max, odo_value, stride
+        ))
+    }
+
     fn access_is_numeric(&self, access: &Access) -> bool {
         let item = &self.layout.items[access.item];
         matches!(
@@ -3683,6 +3718,13 @@ impl<'a> Gen<'a> {
     }
 }
 
+fn collect_descendants_in_order(layout: &Layout, index: usize, out: &mut Vec<usize>) {
+    for child in &layout.items[index].children {
+        out.push(*child);
+        collect_descendants_in_order(layout, *child, out);
+    }
+}
+
 fn leaf_items(layout: &Layout, root: usize) -> Vec<usize> {
     fn walk(layout: &Layout, index: usize, out: &mut Vec<usize>) {
         let item = &layout.items[index];
@@ -4398,6 +4440,25 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn display_operand_expr(&mut self, operand: &[Token]) -> String {
+        if let Some(access) = self.exact_access(operand) {
+            let item = &self.layout.items[access.item];
+            if let Some(pic) = &item.pic {
+                if pic.category == PicCategory::Numeric {
+                    let numeric = self.numeric_read(&access);
+                    return format!(
+                        "CobolRuntime.formatDisplayNumeric({}, {}, {}, {})",
+                        numeric,
+                        pic.total_digits.max(1),
+                        pic.scale,
+                        pic.signed
+                    );
+                }
+            }
+        }
+        self.string_expr(operand)
+    }
+
     fn emit_display(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
         let pad = " ".repeat(indent);
         let operands = split_display_operands(&tokens[1..]);
@@ -4406,7 +4467,7 @@ impl<'a> Gen<'a> {
             if operand.first().is_some_and(|token| token.text == "UPON") {
                 break;
             }
-            parts.push(self.string_expr(&operand));
+            parts.push(self.display_operand_expr(&operand));
         }
         let text = if parts.is_empty() {
             "\"\"".into()
@@ -4448,7 +4509,12 @@ impl<'a> Gen<'a> {
                     java_string(&file_name)
                 );
             }
-            if let Some(statement) = self.file_status_statement(&file_name, "\"00\"") {
+            let status_value = if open {
+                format!("st.ctx.env.fileStatus({})", java_string(&file_name))
+            } else {
+                "\"00\"".to_string()
+            };
+            if let Some(statement) = self.file_status_statement(&file_name, &status_value) {
                 let _ = writeln!(out, "{pad}{statement}");
             }
         }
@@ -4634,7 +4700,7 @@ impl<'a> Gen<'a> {
         };
         let using_pos = position_of(tokens, "USING");
         let mut copies_in = Vec::new();
-        let mut copies_back = Vec::new();
+        let mut copies_back: Vec<(String, Access, String)> = Vec::new();
         let mut array_entries = Vec::new();
         if let Some(using) = using_pos {
             for operand in split_operands(&tokens[using + 1..]) {
@@ -4642,14 +4708,17 @@ impl<'a> Gen<'a> {
                 if let Some(reference) = parse_dataref(&mut cursor) {
                     if let Some(access) = self.resolve_access(&reference) {
                         let temp = self.next_temp("callArg");
+                        let copy_len = self
+                            .dynamic_odo_len(&access)
+                            .unwrap_or_else(|| access.len.clone());
                         let _ = writeln!(
                             out,
                             "{pad}byte[] {temp} = CobolRuntime.copyRegion({}, {}, {});",
-                            access.mem, access.offset, access.len
+                            access.mem, access.offset, copy_len
                         );
                         array_entries.push(temp.clone());
                         copies_in.push(temp.clone());
-                        copies_back.push((temp, access));
+                        copies_back.push((temp, access, copy_len));
                     }
                 }
             }
@@ -4660,12 +4729,12 @@ impl<'a> Gen<'a> {
             format!("new byte[][]{{{}}}", array_entries.join(", "))
         };
         let _ = writeln!(out, "{pad}st.ctx.env.call({}, {});", target, args);
-        for (index, (_, access)) in copies_back.iter().enumerate() {
+        for (index, (_, access, copy_len)) in copies_back.iter().enumerate() {
             let temp = &copies_in[index];
             let _ = writeln!(
                 out,
                 "{pad}CobolRuntime.copyBytesPadded({temp}, 0, {}, {}, {});",
-                access.mem, access.offset, access.len
+                access.mem, access.offset, copy_len
             );
         }
     }
@@ -5137,6 +5206,8 @@ public final class CobolRuntime {
       int digit;
       if (b >= '0' && b <= '9') {
         digit = b - '0';
+      } else if (b == ' ') {
+        digit = 0;
       } else if (signed && (b == '{' || (b >= 'A' && b <= 'I'))) {
         digit = b == '{' ? 0 : b - 'A' + 1;
       } else if (signed && (b == '}' || (b >= 'J' && b <= 'R'))) {
@@ -5342,6 +5413,20 @@ public final class CobolRuntime {
     }
   }
 
+  public static String formatDisplayNumeric(BigDecimal value, int digits, int scale, boolean signed) {
+    digits = Math.max(1, digits);
+    scale = Math.max(0, Math.min(scale, digits));
+    if (value == null) value = BigDecimal.ZERO;
+    boolean negative = signed && value.signum() < 0;
+    BigInteger units = decimalUnits(value.abs(), scale, false).mod(BigInteger.TEN.pow(digits));
+    String text = units.toString();
+    if (text.length() < digits) text = "0".repeat(digits - text.length()) + text;
+    if (text.length() > digits) text = text.substring(text.length() - digits);
+    if (scale > 0 && scale < text.length()) text = text.substring(0, text.length() - scale) + "." + text.substring(text.length() - scale);
+    else if (scale > 0) text = "0." + "0".repeat(scale - text.length()) + text;
+    return (signed ? (negative ? "-" : "+") : "") + text;
+  }
+
   public static String alphaOfNumeric(BigDecimal value) {
     if (value == null) return "0";
     return value.stripTrailingZeros().toPlainString();
@@ -5464,6 +5549,174 @@ public final class CobolRuntime {
 }
 "#;
 
+fn java_string_array(values: &[String]) -> String {
+    format!(
+        "{{{}}}",
+        values
+            .iter()
+            .map(|value| java_string(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn java_int_array(values: &[String]) -> String {
+    format!("{{{}}}", values.join(","))
+}
+
+fn host_file_metadata_java(layout: &Layout) -> String {
+    let mut file_select = Vec::new();
+    let mut file_assign = Vec::new();
+    let mut file_assign_kind = Vec::new();
+    let mut file_organization = Vec::new();
+    let mut field_select = Vec::new();
+    let mut field_off = Vec::new();
+    let mut field_len = Vec::new();
+    let mut field_usage = Vec::new();
+    let mut field_digits = Vec::new();
+    let mut field_scale = Vec::new();
+    let mut field_signed = Vec::new();
+    let mut field_pattern = Vec::new();
+    let mut field_occurs = Vec::new();
+    let mut field_stride = Vec::new();
+
+    for file in &layout.files {
+        file_select.push(file.select_name.clone());
+        file_assign.push(file.assign.clone().unwrap_or_default());
+        file_assign_kind.push(file.assign_kind.clone().unwrap_or_default());
+        file_organization.push(file.organization.clone());
+        let Some(root) = file.record_root else {
+            continue;
+        };
+        for leaf in leaf_items(layout, root) {
+            let item = &layout.items[leaf];
+            field_select.push(file.select_name.clone());
+            field_off.push(item.byte_offset.to_string());
+            field_len.push(item.element_byte_len.max(1).to_string());
+            let pic = item.pic.as_ref();
+            let usage_code = match (item.effective_usage, pic.map(|pic| pic.category)) {
+                (Usage::Comp3, _) => 1,
+                (Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index, _) => 2,
+                (Usage::Display, Some(PicCategory::Numeric)) => 0,
+                (Usage::Display, Some(PicCategory::NumericEdited)) => 3,
+                _ => 4,
+            };
+            field_usage.push(usage_code.to_string());
+            field_digits.push(
+                pic.map(|pic| pic.total_digits.max(1))
+                    .unwrap_or(1)
+                    .to_string(),
+            );
+            field_scale.push(pic.map(|pic| pic.scale).unwrap_or(0).to_string());
+            field_signed.push(pic.map(|pic| pic.signed).unwrap_or(false).to_string());
+            field_pattern.push(
+                pic.and_then(|pic| pic.edited_pattern.as_deref())
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            field_occurs.push(item.occurs.max(1).to_string());
+            field_stride.push(item.stride.max(item.element_byte_len.max(1)).to_string());
+        }
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_SELECT = {};",
+        java_string_array(&file_select)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_ASSIGN = {};",
+        java_string_array(&file_assign)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_ASSIGN_KIND = {};",
+        java_string_array(&file_assign_kind)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_ORGANIZATION = {};",
+        java_string_array(&file_organization)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_F_SELECT = {};",
+        java_string_array(&field_select)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_OFF = {};",
+        java_int_array(&field_off)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_LEN = {};",
+        java_int_array(&field_len)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_USAGE = {};",
+        java_int_array(&field_usage)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_DIGITS = {};",
+        java_int_array(&field_digits)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_SCALE = {};",
+        java_int_array(&field_scale)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final boolean[] FILE_F_SIGNED = {};",
+        java_int_array(&field_signed)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final String[] FILE_F_PATTERN = {};",
+        java_string_array(&field_pattern)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_OCCURS = {};",
+        java_int_array(&field_occurs)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_STRIDE = {};",
+        java_int_array(&field_stride)
+    );
+    out.push_str(
+        r#"  protected static boolean fileIsLineSequential(String file) {
+    for (int i = 0; i < FILE_SELECT.length; i++) {
+      if (FILE_SELECT[i].equals(file)) return "LINE-SEQUENTIAL".equals(FILE_ORGANIZATION[i]);
+    }
+    return false;
+  }
+
+  protected static String fileAssign(String file) {
+    for (int i = 0; i < FILE_SELECT.length; i++) {
+      if (FILE_SELECT[i].equals(file)) return FILE_ASSIGN[i].isEmpty() ? null : FILE_ASSIGN[i];
+    }
+    return null;
+  }
+
+  protected static String fileAssignKind(String file) {
+    for (int i = 0; i < FILE_SELECT.length; i++) {
+      if (FILE_SELECT[i].equals(file)) return FILE_ASSIGN_KIND[i].isEmpty() ? null : FILE_ASSIGN_KIND[i];
+    }
+    return null;
+  }
+
+"#,
+    );
+    out
+}
+
 fn emit_contract_java(
     layout: &Layout,
     linkage_params: &[LinkageParam],
@@ -5472,10 +5725,19 @@ fn emit_contract_java(
     let mut out = String::new();
     out.push_str(&package_line(package));
     out.push_str(r#"import java.math.BigDecimal;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface ProgramContract {
   void execute(ProgramContext ctx);
@@ -5512,8 +5774,11 @@ class HostEnv {
   public final List<String> trace = new ArrayList<>();
   public long seed;
   private final Map<String, Integer> readCounts = new LinkedHashMap<>();
+  private final Map<String, String> openStatuses = new LinkedHashMap<>();
 
-  HostEnv(long seed) { this.seed = seed; }
+"#);
+    out.push_str(&host_file_metadata_java(layout));
+    out.push_str(r#"  HostEnv(long seed) { this.seed = seed; }
 
   static long mix(long x) {
     x += 0x9e3779b97f4a7c15L;
@@ -5556,8 +5821,15 @@ class HostEnv {
     }
   }
 
-  public void openFile(String file, String mode) { trace.add("OPEN:" + file + ":" + mode); }
-  public void closeFile(String file) { trace.add("CLOSE:" + file); }
+  public void openFile(String file, String mode) {
+    trace.add("OPEN:" + file + ":" + mode);
+    openStatuses.put(file, "00");
+  }
+  public void closeFile(String file) {
+    trace.add("CLOSE:" + file);
+    openStatuses.put(file, "00");
+  }
+  public String fileStatus(String file) { return openStatuses.getOrDefault(file, "00"); }
 
   public boolean readFile(String file, byte[] recordOut) {
     int count = readCounts.getOrDefault(file, 0);
@@ -5567,21 +5839,71 @@ class HostEnv {
       return true;
     }
     readCounts.put(file, count + 1);
-    long state = keyed(file + ":" + count, 91L);
-    for (int i = 0; i < recordOut.length; i++) {
-      state = HostEnv.mix(state + i);
-      int b;
-      // Mostly printable deterministic data, with occasional edge bytes.
-      int kind = (int) Math.floorMod(state, 19L);
-      if (kind == 0) b = 0;
-      else if (kind == 1) b = 0xff;
-      else if (kind < 5) b = ' ';
-      else if (kind < 14) b = '0' + (int) Math.floorMod(state >>> 8, 10L);
-      else b = 'A' + (int) Math.floorMod(state >>> 8, 26L);
-      recordOut[i] = (byte) b;
+    if (!populateValidFileRecord(file, recordOut, count)) {
+      long state = keyed(file + ":" + count, 91L);
+      for (int i = 0; i < recordOut.length; i++) {
+        state = HostEnv.mix(state + i);
+        int b;
+        // Mostly printable deterministic data, with occasional edge bytes.
+        int kind = (int) Math.floorMod(state, 19L);
+        if (kind == 0) b = 0;
+        else if (kind == 1) b = 0xff;
+        else if (kind < 5) b = ' ';
+        else if (kind < 14) b = '0' + (int) Math.floorMod(state >>> 8, 10L);
+        else b = 'A' + (int) Math.floorMod(state >>> 8, 26L);
+        recordOut[i] = (byte) b;
+      }
     }
     trace.add("READ:" + file + ":" + CobolRuntime.hex(recordOut));
     return false;
+  }
+
+  private boolean populateValidFileRecord(String file, byte[] recordOut, int count) {
+    boolean found = false;
+    Arrays.fill(recordOut, (byte) 0x20);
+    for (int field = 0; field < FILE_F_LEN.length; field++) {
+      if (!FILE_F_SELECT[field].equals(file)) continue;
+      found = true;
+      writeValidFileField(file, count, field, recordOut);
+    }
+    return found;
+  }
+
+  private void writeValidFileField(String file, int count, int field, byte[] recordOut) {
+    long state = keyed(file + ":" + count + ":" + field, 131L);
+    int occurrences = Math.max(1, FILE_F_OCCURS[field]);
+    for (int occurrence = 0; occurrence < occurrences; occurrence++) {
+      int off = FILE_F_OFF[field] + occurrence * Math.max(1, FILE_F_STRIDE[field]);
+      if (FILE_F_USAGE[field] == 4) {
+        int len = Math.min(FILE_F_LEN[field], 32);
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < len; i++) {
+          state = HostEnv.mix(state + i + occurrence * 17);
+          text.append((char) (' ' + (int) Math.floorMod(state, (long) ('Z' - ' ' + 1))));
+        }
+        CobolRuntime.writeAlpha(recordOut, off, FILE_F_LEN[field], text.toString());
+        continue;
+      }
+      long magnitude = Math.floorMod((state + occurrence * 7919L) >>> 3, 1000000L);
+      long signedMagnitude = FILE_F_SIGNED[field] && Math.floorMod(state >>> 17, 100L) < 35L ? -magnitude : magnitude;
+      BigDecimal value = BigDecimal.valueOf(signedMagnitude, Math.max(0, FILE_F_SCALE[field]));
+      switch (FILE_F_USAGE[field]) {
+        case 0:
+          CobolRuntime.writeDisplayDecimal(recordOut, off, FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], false, false, value, false);
+          break;
+        case 1:
+          CobolRuntime.writeComp3(recordOut, off, FILE_F_LEN[field], FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], value, false);
+          break;
+        case 2:
+          CobolRuntime.writeBinary(recordOut, off, FILE_F_LEN[field], FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], true, value, false);
+          break;
+        case 3:
+          CobolRuntime.writeNumericEdited(recordOut, off, FILE_F_PATTERN[field], value);
+          break;
+        default:
+          CobolRuntime.writeAlpha(recordOut, off, FILE_F_LEN[field], CobolRuntime.alphaOfNumeric(value));
+      }
+    }
   }
 
   public boolean writeFile(String file, byte[] record) { trace.add("WRITE:" + file + ":" + CobolRuntime.hex(record)); return Math.floorMod(keyed(file + CobolRuntime.hex(record), 23L), 5L) == 0; }
@@ -5604,6 +5926,150 @@ class HostEnv {
 
   public void display(String text) { trace.add("DISPLAY:" + text); }
   public void unhandled(String file, int line, String text) { trace.add("UNHANDLED:" + line + ":" + text); }
+}
+
+/** Host environment backed by real files on disk. Used only by the external disk runner. */
+final class DiskHostEnv extends HostEnv {
+  private final Map<String, Path> filePaths = new LinkedHashMap<>();
+  private final Set<String> lineSeqOverrides = new HashSet<>();
+  private final Map<String, byte[]> inputData = new LinkedHashMap<>();
+  private final Map<String, Integer> inputPos = new LinkedHashMap<>();
+  private final Map<String, OutputStream> outputs = new LinkedHashMap<>();
+  private final Map<String, String> diskStatuses = new LinkedHashMap<>();
+  private final StringBuilder stdout = new StringBuilder();
+  private String currentDate = "2026011512304500+0000";
+
+  DiskHostEnv(Map<String, Path> paths, Set<String> lineSeq) {
+    super(1L);
+    if (paths != null) {
+      for (Map.Entry<String, Path> entry : paths.entrySet()) filePaths.put(key(entry.getKey()), entry.getValue());
+    }
+    if (lineSeq != null) for (String select : lineSeq) lineSeqOverrides.add(key(select));
+  }
+
+  private static String key(String file) { return file == null ? "" : file.trim().toUpperCase(java.util.Locale.ROOT); }
+
+  void setCurrentDate(String value) { if (value != null && !value.isEmpty()) currentDate = value; }
+  String stdoutText() { return stdout.toString(); }
+
+  @Override public String currentDate() { return currentDate; }
+  @Override public void display(String text) { stdout.append(text == null ? "" : text).append((char) 10); }
+  @Override public String fileStatus(String file) { return diskStatuses.getOrDefault(key(file), "00"); }
+
+  private Path pathFor(String file) {
+    String select = key(file);
+    Path mapped = filePaths.get(select);
+    if (mapped != null) return mapped;
+    String assign = fileAssign(select);
+    String kind = fileAssignKind(select);
+    if (assign != null && !assign.isEmpty()) {
+      if ("literal".equals(kind)) return Paths.get(assign);
+      String env = System.getenv(assign);
+      if (env != null && !env.isEmpty()) return Paths.get(env);
+      return Paths.get(assign);
+    }
+    return Paths.get(select + ".dat");
+  }
+
+  private boolean lineSequential(String file) {
+    String select = key(file);
+    return lineSeqOverrides.contains(select) || fileIsLineSequential(select);
+  }
+
+  @Override public void openFile(String file, String mode) {
+    String select = key(file);
+    closeOpenStreams(select);
+    String normalized = mode == null ? "INPUT" : mode.trim().toUpperCase(java.util.Locale.ROOT);
+    Path path = pathFor(select);
+    try {
+      if ("OUTPUT".equals(normalized)) {
+        outputs.put(select, Files.newOutputStream(path, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE));
+        diskStatuses.put(select, "00");
+      } else if ("EXTEND".equals(normalized)) {
+        outputs.put(select, Files.newOutputStream(path, StandardOpenOption.CREATE, StandardOpenOption.APPEND));
+        diskStatuses.put(select, "00");
+      } else {
+        if (Files.exists(path)) {
+          inputData.put(select, Files.readAllBytes(path));
+          inputPos.put(select, 0);
+          diskStatuses.put(select, "00");
+        } else {
+          inputData.remove(select);
+          inputPos.remove(select);
+          diskStatuses.put(select, "35");
+        }
+      }
+    } catch (IOException | SecurityException ex) {
+      diskStatuses.put(select, "30");
+    }
+    trace.add("OPEN:" + file + ":" + mode);
+  }
+
+  private void closeOpenStreams(String select) {
+    OutputStream out = outputs.remove(select);
+    if (out != null) {
+      try { out.close(); } catch (IOException ignored) { }
+    }
+    inputData.remove(select);
+    inputPos.remove(select);
+  }
+
+  @Override public void closeFile(String file) {
+    String select = key(file);
+    OutputStream out = outputs.get(select);
+    if (out != null) {
+      try { out.flush(); } catch (IOException ignored) { }
+    }
+    closeOpenStreams(select);
+    diskStatuses.put(select, "00");
+    trace.add("CLOSE:" + file);
+  }
+
+  @Override public boolean readFile(String file, byte[] recordOut) {
+    String select = key(file);
+    byte[] data = inputData.get(select);
+    Integer posValue = inputPos.get(select);
+    if (data == null || posValue == null) return true;
+    int pos = posValue;
+    if (pos >= data.length) return true;
+    Arrays.fill(recordOut, (byte) 0x20);
+    if (lineSequential(select)) {
+      int end = pos;
+      while (end < data.length && data[end] != (byte) 10) end++;
+      int lineEnd = end;
+      if (end < data.length && lineEnd > pos && data[lineEnd - 1] == (byte) 13) lineEnd--;
+      int width = Math.min(recordOut.length, lineEnd - pos);
+      if (width > 0) System.arraycopy(data, pos, recordOut, 0, width);
+      inputPos.put(select, end < data.length ? end + 1 : end);
+      return false;
+    }
+    int width = Math.min(recordOut.length, data.length - pos);
+    if (width > 0) System.arraycopy(data, pos, recordOut, 0, width);
+    inputPos.put(select, pos + Math.max(0, width));
+    return false;
+  }
+
+  @Override public boolean writeFile(String file, byte[] record) {
+    String select = key(file);
+    OutputStream out = outputs.get(select);
+    if (out == null) return true;
+    try {
+      if (lineSequential(select)) {
+        int len = record == null ? 0 : record.length;
+        while (len > 0 && record[len - 1] == (byte) 0x20) len--;
+        if (len > 0) out.write(record, 0, len);
+        out.write((byte) 10);
+      } else if (record != null) {
+        out.write(record);
+      }
+      out.flush();
+      return false;
+    } catch (IOException ex) {
+      return true;
+    }
+  }
+
+  @Override public boolean rewriteFile(String file, byte[] record) { return writeFile(file, record); }
 }
 
 /** Typed boundary codec generated from the exact COBOL byte layout. */
@@ -5804,6 +6270,8 @@ fn emit_harness_java(
     let mut scales = Vec::new();
     let mut signed = Vec::new();
     let mut patterns = Vec::new();
+    let mut occurs = Vec::new();
+    let mut strides = Vec::new();
     for leaf in leaves {
         let item = &layout.items[leaf];
         let root = layout.root_of(leaf);
@@ -5837,6 +6305,8 @@ fn emit_harness_java(
                 .unwrap_or("")
                 .to_string(),
         );
+        occurs.push(item.occurs.max(1).to_string());
+        strides.push(item.stride.max(item.element_byte_len.max(1)).to_string());
     }
     let dictionaries = branch_literals
         .iter()
@@ -5872,6 +6342,8 @@ fn emit_harness_java(
     let scale_packed = java_packed_expr(&scales.join(","));
     let signed_packed = java_packed_expr(&signed.join(","));
     let pattern_packed = java_packed_words(&patterns);
+    let occurs_packed = java_packed_expr(&occurs.join(","));
+    let stride_packed = java_packed_expr(&strides.join(","));
     let dict_packed = java_packed_words(&dict_values);
 
     let mut out = String::new();
@@ -5880,9 +6352,11 @@ fn emit_harness_java(
         out,
         r#"import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Deterministic seeded equivalence harness generated for this program. */
 public final class EquivalenceHarness {{
@@ -5895,6 +6369,8 @@ public final class EquivalenceHarness {{
   private static final int[] F_SCALE = ints({});
   private static final boolean[] F_SIGNED = bools({});
   private static final String[] F_PATTERN = words({});
+  private static final int[] F_OCCURS = ints({});
+  private static final int[] F_STRIDE = ints({});
   private static final String[] DICT = words({});
 
   private static String cat(String[] parts) {{
@@ -5937,16 +6413,23 @@ public final class EquivalenceHarness {{
   }}
 
   public static void main(String[] args) {{
+    if (args.length > 0 && "--disk-run".equals(args[0])) {{
+      int code = DiskRunner.run(args);
+      System.out.flush();
+      System.exit(code);
+    }}
     int runs = 2000;
     long seed = 1L;
+    boolean validOnly = false;
     for (int i = 0; i < args.length; i++) {{
       if ("--runs".equals(args[i]) && i + 1 < args.length) runs = Integer.parseInt(args[++i]);
       else if ("--seed".equals(args[i]) && i + 1 < args.length) seed = Long.parseLong(args[++i]);
+      else if ("--valid-only".equals(args[i])) validOnly = true;
     }}
     long started = System.currentTimeMillis();
     for (int run = 0; run < runs; run++) {{
       long runSeed = HostEnv.mix(seed + run * 0x9e3779b97f4a7c15L);
-      ProgramContext stageCtx = makeContext(runSeed);
+      ProgramContext stageCtx = makeContext(runSeed, validOnly);
       ProgramContext candidateCtx = copyInputContext(stageCtx);
       Map<String, byte[]> initial = copyLinkage(stageCtx);
       String stageError = "";
@@ -5967,15 +6450,21 @@ public final class EquivalenceHarness {{
     System.out.println("verify-java status=ok runs=" + runs + " elapsed_ms=" + elapsed);
   }}
 
-  private static ProgramContext makeContext(long seed) {{
+  /*DISK_RUNNER*/
+
+  private static void initializeLinkage(ProgramContext ctx) {{
+{}
+  }}
+
+  private static ProgramContext makeContext(long seed, boolean validOnly) {{
     ProgramContext ctx = new ProgramContext();
     ctx.env = new HostEnv(seed);
-{}
-    fuzzLinkage(ctx, seed);
+    initializeLinkage(ctx);
+    fuzzLinkage(ctx, seed, validOnly);
     return ctx;
   }}
 
-  private static void fuzzLinkage(ProgramContext ctx, long seed) {{
+  private static void fuzzLinkage(ProgramContext ctx, long seed, boolean validOnly) {{
     SplitMix64 random = new SplitMix64(seed);
     if (F_LEN.length == 0) {{
       for (byte[] buffer : ctx.linkage.values()) {{
@@ -5984,12 +6473,15 @@ public final class EquivalenceHarness {{
       return;
     }}
     for (int field = 0; field < F_LEN.length; field++) {{
-      if (random.nextInt(100) < 18) continue;
+      if (!validOnly && random.nextInt(100) < 18) continue;
       String root = F_ROOT[field];
       byte[] buffer = ctx.linkage.get(root);
       if (buffer == null) continue;
       int choice = random.nextInt(100);
-      if (choice < 35) {{
+      if (validOnly) {{
+        if (choice < 50) writeDictionary(buffer, field, random);
+        else writeValidRandom(buffer, field, random);
+      }} else if (choice < 35) {{
         writeDictionary(buffer, field, random);
       }} else if (choice < 70) {{
         writeValidRandom(buffer, field, random);
@@ -6002,8 +6494,20 @@ public final class EquivalenceHarness {{
   private static void writeDictionary(byte[] buffer, int field, SplitMix64 random) {{
     String text = DICT[random.nextInt(DICT.length)];
     BigDecimal numeric = parseDecimal(text);
-    if (numeric != null && F_USAGE[field] != 4) writeNumeric(buffer, field, numeric);
-    else CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], text);
+    if (F_USAGE[field] != 4) writeNumeric(buffer, field, numeric == null ? BigDecimal.ZERO : numeric);
+    else writeAlphaField(buffer, field, text);
+  }}
+
+  private static int fieldOffset(int[] offsets, int[] strides, int field, int occurrence) {{
+    int stride = occurrence == 0 ? 0 : Math.max(1, strides[field]);
+    return offsets[field] + occurrence * stride;
+  }}
+
+  private static void writeAlphaField(byte[] buffer, int field, String text) {{
+    int occurrences = Math.max(1, F_OCCURS[field]);
+    for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
+      CobolRuntime.writeAlpha(buffer, fieldOffset(F_OFF, F_STRIDE, field, occurrence), F_LEN[field], text);
+    }}
   }}
 
   private static BigDecimal parseDecimal(String text) {{
@@ -6020,7 +6524,7 @@ public final class EquivalenceHarness {{
       int len = Math.min(F_LEN[field], 12);
       StringBuilder text = new StringBuilder();
       for (int i = 0; i < len; i++) text.append((char) ('A' + random.nextInt(26)));
-      CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], text.toString());
+      writeAlphaField(buffer, field, text.toString());
     }} else {{
       long magnitude = random.nextInt(1000000);
       long sign = random.nextInt(100) < 35 ? -1 : 1;
@@ -6030,21 +6534,25 @@ public final class EquivalenceHarness {{
   }}
 
   private static void writeNumeric(byte[] buffer, int field, BigDecimal value) {{
-    switch (F_USAGE[field]) {{
-      case 0:
-        CobolRuntime.writeDisplayDecimal(buffer, F_OFF[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false, value, false);
-        break;
-      case 1:
-        CobolRuntime.writeComp3(buffer, F_OFF[field], F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], value, false);
-        break;
-      case 2:
-        CobolRuntime.writeBinary(buffer, F_OFF[field], F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], true, value, false);
-        break;
-      case 3:
-        CobolRuntime.writeNumericEdited(buffer, F_OFF[field], F_PATTERN[field], value);
-        break;
-      default:
-        CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], CobolRuntime.alphaOfNumeric(value));
+    int occurrences = Math.max(1, F_OCCURS[field]);
+    for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
+      int off = fieldOffset(F_OFF, F_STRIDE, field, occurrence);
+      switch (F_USAGE[field]) {{
+        case 0:
+          CobolRuntime.writeDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false, value, false);
+          break;
+        case 1:
+          CobolRuntime.writeComp3(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], value, false);
+          break;
+        case 2:
+          CobolRuntime.writeBinary(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], true, value, false);
+          break;
+        case 3:
+          CobolRuntime.writeNumericEdited(buffer, off, F_PATTERN[field], value);
+          break;
+        default:
+          CobolRuntime.writeAlpha(buffer, off, F_LEN[field], CobolRuntime.alphaOfNumeric(value));
+      }}
     }}
   }}
 
@@ -6123,11 +6631,89 @@ public final class EquivalenceHarness {{
         scale_packed,
         signed_packed,
         pattern_packed,
+        occurs_packed,
+        stride_packed,
         dict_packed,
         linkage_init
     );
+    out = out.replace("  /*DISK_RUNNER*/", DISK_RUNNER_JAVA);
     out
 }
+
+const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
+    private DiskRunner() {}
+
+    static int run(String[] args) {
+      if (args.length < 2) {
+        System.out.println("disk-run usage: --disk-run stage0|candidate [--file SELECT=PATH]... [--line-seq SELECT]... [--arg NAME=HEX]... [--stdout FILE] [--current-date VALUE]");
+        return 2;
+      }
+      String mode = args[1];
+      Map<String, java.nio.file.Path> files = new LinkedHashMap<>();
+      Set<String> lineSeq = new HashSet<>();
+      Map<String, String> hexArgs = new LinkedHashMap<>();
+      String stdoutPath = null;
+      String currentDate = null;
+      for (int i = 2; i < args.length; i++) {
+        if ("--file".equals(args[i]) && i + 1 < args.length) {
+          String spec = args[++i];
+          int eq = spec.indexOf('=');
+          if (eq > 0) files.put(spec.substring(0, eq).toUpperCase(java.util.Locale.ROOT), java.nio.file.Paths.get(spec.substring(eq + 1)));
+        } else if ("--line-seq".equals(args[i]) && i + 1 < args.length) {
+          lineSeq.add(args[++i].toUpperCase(java.util.Locale.ROOT));
+        } else if ("--arg".equals(args[i]) && i + 1 < args.length) {
+          String spec = args[++i];
+          int eq = spec.indexOf('=');
+          if (eq > 0) hexArgs.put(spec.substring(0, eq).toUpperCase(java.util.Locale.ROOT), spec.substring(eq + 1));
+        } else if ("--stdout".equals(args[i]) && i + 1 < args.length) {
+          stdoutPath = args[++i];
+        } else if ("--current-date".equals(args[i]) && i + 1 < args.length) {
+          currentDate = args[++i];
+        }
+      }
+
+      ProgramContext ctx = new ProgramContext();
+      initializeLinkage(ctx);
+      for (Map.Entry<String, String> arg : hexArgs.entrySet()) {
+        byte[] incoming = CobolRuntime.bytesFromHex(arg.getValue());
+        byte[] target = ctx.linkage.get(arg.getKey());
+        if (target == null) {
+          ctx.linkage.put(arg.getKey(), incoming);
+        } else {
+          for (int i = 0; i < Math.min(target.length, incoming.length); i++) target[i] = incoming[i];
+        }
+      }
+      DiskHostEnv env = new DiskHostEnv(files, lineSeq);
+      if (currentDate != null) env.setCurrentDate(currentDate);
+      ctx.env = env;
+      try {
+        if ("stage0".equals(mode)) new Stage0Program().execute(ctx);
+        else if ("candidate".equals(mode)) new CandidateProgram().execute(ctx);
+        else {
+          System.out.println("disk-run error=unknown-mode mode=" + mode);
+          return 2;
+        }
+      } catch (Throwable t) {
+        System.out.println("disk-run error=" + t.getClass().getName() + ":" + String.valueOf(t.getMessage()));
+        return 1;
+      }
+
+      String displayText = env.stdoutText();
+      if (stdoutPath != null) {
+        try {
+          java.nio.file.Files.write(java.nio.file.Paths.get(stdoutPath), displayText.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+        } catch (java.io.IOException ex) {
+          System.out.println("disk-run error=stdout:" + ex.getMessage());
+          return 1;
+        }
+      } else {
+        System.out.print(displayText);
+      }
+      System.out.println("RETURN_CODE=" + ctx.returnCode);
+      return Math.max(0, Math.min(255, ctx.returnCode));
+    }
+  }
+"#;
 
 fn emit_manifest(
     expanded: &ExpandedSource,
@@ -6174,7 +6760,7 @@ fn emit_manifest(
             .unwrap_or_else(|| "null".into());
         let _ = write!(
             out,
-            "{{\"name\":\"{}\",\"level\":{},\"section\":\"{}\",\"parent\":{},\"pic\":{},\"usage\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"element_byte_length\":{},\"occurs\":{},\"stride\":{},\"redefines\":{},\"depending_on\":{}}}",
+            "{{\"name\":\"{}\",\"level\":{},\"section\":\"{}\",\"parent\":{},\"pic\":{},\"usage\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"element_byte_length\":{},\"occurs\":{},\"min_occurs\":{},\"stride\":{},\"redefines\":{},\"depending_on\":{}}}",
             json_escape(&item.qualified_name(layout)),
             item.level,
             item.section.as_str(),
@@ -6185,6 +6771,9 @@ fn emit_manifest(
             item.byte_length,
             item.element_byte_len,
             item.occurs,
+            item.min_occurs
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "null".into()),
             item.stride,
             redefines,
             depending_on
@@ -6213,6 +6802,11 @@ fn emit_manifest(
             .as_ref()
             .map(|value| format!("\"{}\"", json_escape(value)))
             .unwrap_or_else(|| "null".into());
+        let assign_kind = file
+            .assign_kind
+            .as_ref()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .unwrap_or_else(|| "null".into());
         let status = file
             .status
             .as_ref()
@@ -6220,9 +6814,11 @@ fn emit_manifest(
             .unwrap_or_else(|| "null".into());
         let _ = write!(
             out,
-            "{{\"select\":\"{}\",\"assign\":{},\"record_length\":{},\"file_status\":{}}}",
+            "{{\"select\":\"{}\",\"assign\":{},\"assign_kind\":{},\"organization\":\"{}\",\"record_length\":{},\"file_status\":{}}}",
             json_escape(&file.select_name),
             assign,
+            assign_kind,
+            json_escape(&file.organization),
             file.record_len,
             status
         );
