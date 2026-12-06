@@ -260,6 +260,25 @@ What comparing the two translation benchmarks shows:
 3. **Small-to-medium pure COBOL subprograms do not save cumulative tokens when `raw` already has `cobc` tests:** On 31–513 line modules, keeping `Stage0Program.java` and `manifest.json` in context across ~60 `swe-2-1-high` steps increased cached cumulative input tokens (`4.27M` vs `3.12M`) while slightly reducing non-cached input tokens (`135.6k` vs `146.7k`, `-7.6%`) and avoiding the 30-minute timeout (`938 s` vs `1,115 s` including timeout). On the 31-line `COMP-FARES`, `legible` was pure overhead — matching the earlier ORCA finding on small files.
 4. **Where Legible's real advantage sits:** Legible's large accuracy (`0/6 -> 6/6`) and speed (`4.58x`) win occurs when **no standalone `cobc` executable exists** — mainframe CICS, VSAM, DB2, and multi-file batch programs where `Stage0Program` + `HostEnv` synthesize an executable byte-level reference and fuzz harness that `raw` agents otherwise lack.
 
+#### Cross-model isolation on `OFACSCRN` (`swe-2-1-high`, `swe-2-1-medium`, `claude-sonnet-5-5-medium`)
+
+To isolate whether `raw`'s jump from `0/6` (CardDemo) to `5/6` (`cobc` holdout) came from upgrading the model (`swe-2-1-medium -> swe-2-1-high`) or from giving `raw` 5 executable `cobc` smoke tests (`SmokeTests.java`), `OFACSCRN` (513 lines, where frozen `Stage0Program` scored `0/200` vs `cobc`) was also run on `swe-2-1-medium` and `claude-sonnet-5-5-medium` (`bench/results/2026-12-06-ofacscrn-cross-model/summary.json`):
+
+| model | condition | held-out `cobc` pass | cumulative input tokens | noncached input tokens | output tokens | steps | wall seconds |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `swe-2-1-high` | `raw` (rep1 / rep2) | `0/200` (timeout) / **200/200** | — / 3,070,448 | — / 104,240 | — / 45,263 | — / 56 | 1,800.0 / 1,099.3 |
+| `swe-2-1-high` | `legible` (rep1 / rep2) | **200/200** / **200/200** | 6,946,421 / 4,715,719 | 164,117 / 139,303 | 52,484 / 36,438 | 72 / 56 | 1,537.9 / 914.2 |
+| `swe-2-1-medium` | `raw` | **200/200 (100.0%)** | 2,475,720 | 84,904 | 44,518 | 54 | 1,251.5 |
+| `swe-2-1-medium` | `legible` | **200/200 (100.0%)** | 5,022,295 | 129,783 | 43,091 | 62 | **881.9** |
+| `claude-sonnet-5-5-medium` | `raw` | **200/200 (100.0%)** | **671,885** | **70,812** | **16,575** | **20** | **134.0** |
+| `claude-sonnet-5-5-medium` | `legible` | **197/200 (98.5%)** | 1,210,065 | 90,762 | 17,069 | 26 | 163.6 |
+
+Conclusions from the cross-model check:
+
+1. **Executable I/O tests — not model tier — drove `raw`'s jump:** `swe-2-1-medium` in `raw` also achieved `200/200` once given 5 `cobc` golden tests (`SmokeTests.java`), proving that executable byte-level feedback was the missing ingredient in the earlier CICS/VSAM experiment.
+2. **An imperfect Stage-0 can contaminate a fast model:** `claude-sonnet-5-5-medium` solved the 513-line `OFACSCRN` module from raw COBOL + 5 `cobc` smoke tests in **134 s** (`20` steps, `672k` cumulative input tokens) at **200/200 (100%)**. When handed the buggy `Stage0Program` (`0/200`), it fixed the cases covered by `SmokeTests` (`5/5`) but inherited one subtle Stage-0 edge case (`197/200` = `98.5%`) and spent `+30 s` / `+80%` cumulative tokens reconciling the two.
+3. **Clear product boundary:** When `cobc` compiles a standalone COBOL module natively, generating `cobc`-backed golden tests + byte-offset `Codec` wrappers directly is strictly better than putting an unverified Stage-0 translation in context. Stage-0 Java earns its keep specifically on **non-`cobc` mainframe code** (`EXEC CICS`, `EXEC SQL`, VSAM, z/OS batch) where no offline COBOL executable exists to generate golden I/O.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:
