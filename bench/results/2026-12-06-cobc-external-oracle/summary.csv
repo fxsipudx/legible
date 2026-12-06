@@ -1,0 +1,13 @@
+program,condition,replicate,compiles,standalone_clean,passed_runs,total_runs,cobc_pass_rate,cobc_exact_100pct,input_tokens,cached_tokens,noncached_input_tokens,output_tokens,total_steps,elapsed_seconds,infrastructure_error
+COMP-FARES,legible,1,True,True,200,200,1.0,1.0,3314670,3121664,193006,28541,64,1107.5976388454437,
+COMP-FARES,raw,1,True,True,200,200,1.0,1.0,1744659,1675552,69107,25648,46,499.34725189208984,
+DATEUTIL,legible,1,True,True,200,200,1.0,1.0,5534875,5406240,128635,35604,75,1052.5189430713654,
+DATEUTIL,raw,1,True,True,200,200,1.0,1.0,6007675,5666304,341371,43558,85,1519.54261302948,
+OFACSCRN,legible,1,True,True,200,200,1.0,1.0,6946421,6782304,164117,52484,72,1537.8904230594635,
+OFACSCRN,raw,1,True,True,0,200,0.0,0.0,,,,,,,"Command '['/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin', '--sandbox', '--permission-mode', 'autonomous', '--process-model', 'in-process', '--model', 'swe-2-1-high', '--config', '/tmp/legible-cobcbench-b8yycx2c/devin-config.json', '--print', '--prompt-file', '/tmp/legible-cobcbench-b8yycx2c/workspace/prompt.md', '--export', '/tmp/legible-cobcbench-b8yycx2c/transcript.atif.json', '--respect-workspace-trust', 'false']' timed out after 1800 seconds"
+COMP-FARES,legible,2,True,True,200,200,1.0,1.0,1833689,1753184,80505,24915,42,323.4961531162262,
+COMP-FARES,raw,2,True,True,200,200,1.0,1.0,1694588,1568256,126332,20362,50,774.4942281246185,
+DATEUTIL,legible,2,True,True,200,200,1.0,1.0,3257936,3149760,108176,36029,53,693.5055553913116,
+DATEUTIL,raw,2,True,True,200,200,1.0,1.0,3058054,2965472,92582,39228,62,999.7186200618744,
+OFACSCRN,legible,2,True,True,200,200,1.0,1.0,4715719,4576416,139303,36438,56,914.231339931488,
+OFACSCRN,raw,2,True,True,200,200,1.0,1.0,3070448,2966208,104240,45263,56,1099.310194015503,

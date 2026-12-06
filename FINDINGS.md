@@ -238,6 +238,28 @@ Key findings:
 3. **Two-way auditing caught a Stage-0 `DISPLAY` bug before final scoring:** Initial diff inspection showed `CBEXPORT/raw` formatting `PIC 9(02)` month `03` as `"03"` while `Stage0Program` stripped leading zeros via `BigDecimal` (`"3"`). That `Stage0Program` bug was fixed (`USAGE DISPLAY` fields now emit raw display bytes in `STRING`/`DISPLAY`), all `raw` runs were re-graded against the corrected `Stage0Program`, and `CBACT01C`/`CBEXPORT` `legible` runs were re-executed against the corrected reference.
 4. **Scope caveat:** Behavioral equivalence is measured relative to `Stage0Program`'s deterministic semantics on self-contained programs (`0` unresolved copybooks). Programs depending on absent external middleware copybooks (such as IBM MQ `CMQODV`) still require resolving those external definitions first.
 
+### External-compiler (`cobc 3.2.0`) audit & frozen-holdout benchmark
+
+Auditing the AWS CardDemo translation benchmark above identified four confounders: (1) `Stage0Program` acted as its own oracle rather than an independent COBOL compiler, (2) compiler bugs had been fixed on CardDemo files prior to running the benchmark, (3) `EquivalenceHarness` included ~30% malformed/undefined-behavior bytes, and (4) `raw` had zero executable sample I/O tests while `legible` had a 500-run fuzzer.
+
+To test without any of those confounders (`bench/run_cobc_bench.py`, results in `bench/results/2026-12-06-cobc-external-oracle/`):
+
+1. **Compiler hardened against GnuCOBOL `3.2.0` (`cobc`) then frozen (`a8ed015`):** Before selecting benchmark targets, `Stage0Program` was tested against native `cobc` across 14 pure `LINKAGE` banking rule modules (`2,800 / 2,800` = `100.0%` bit-for-bit matches after fixing `EXIT PARAGRAPH` reachability, level-`01` `REDEFINES` shared buffers, ASCII zoned-decimal signs, abbreviated combined conditions, nested `END-EVALUATE`, and byte-level `IS NUMERIC`), plus a 25-case batch file differential test in `tests/java_translate.rs`. `src/` was then frozen at `a8ed015`.
+2. **Untouched targets & native `cobc` sole judge:** Three untouched modules never opened during compiler work (`COMP-FARES` 31 lines free-format, `DATEUTIL` 293 lines, `OFACSCRN` 513 lines) were compiled with native `cobc 3.2.0` and evaluated on **200 held-out valid-domain inputs (`--seed 99999`)**. Out of the box, frozen `Stage0Program` matched `cobc` **200/200 (100%)** on `COMP-FARES`, **200/200 (100%)** on `DATEUTIL`, and **0/200 (0%)** on `OFACSCRN`.
+3. **Fair executable smoke tests in both conditions:** Both `raw` and `legible` received `SmokeTests.java` + `smoke_cases.txt` with **5 real `cobc`-generated input/output cases**, ran on `swe-2-1-high` at 2-worker concurrency, and had zero denied web/root tool calls (`web_tool_calls = 0`, `denied_root_references = 0` across all completed runs).
+
+| condition | completed runs | `cobc` 100%-exact (all 6 runs) | `cobc` pass rate (completed) | cumulative input tokens | noncached input tokens | output tokens | steps | mean wall sec (completed / incl. 1800s timeout) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `raw` (+ 5 `cobc` smoke cases) | 5 / 6 *(1 timeout @ 1800s)* | **5 / 6 (83.3%)** | 1.000 (5/5) | **3,115,085** | 146,726 | **34,812** | 59.8 | 978.5 s / 1,115.4 s |
+| `legible` (+ Stage-0 + `verify-java` + 5 `cobc` smoke cases) | **6 / 6 (100%)** | **6 / 6 (100.0%)** | **1.000 (6/6)** | 4,267,218 | **135,624** | 35,669 | 60.3 | **938.2 s / 938.2 s** |
+
+What comparing the two translation benchmarks shows:
+
+1. **Executable I/O feedback explains most of the `0/6 -> 5/6` jump in `raw`:** When `raw` had no executable oracle (CardDemo CICS/VSAM programs that cannot compile under laptop `cobc`), `raw` failed silently on `6/6` runs (`8.5%` pass rate). When `raw` was given even **5 real `cobc` byte-level test cases** (`SmokeTests.java`) on pure subprograms, `swe-2-1-high` caught its own layout bugs and hit `200/200` on all 5 runs that finished within 30 minutes (`OFACSCRN/raw/rep1` timed out at `1,800 s`).
+2. **The "Fixer + Cleaner" loop survived a broken Stage-0 (`OFACSCRN`):** Even though frozen `Stage0Program` scored `0/200` against `cobc` on the 513-line `OFACSCRN` module, both `legible` replicates (`rep1` and `rep2`) detected the mismatch against `SmokeTests.java` (`cobc`), fixed the logic, and scored **`200/200` (100%)** on the 200 held-out `cobc` inputs without timing out.
+3. **Small-to-medium pure COBOL subprograms do not save cumulative tokens when `raw` already has `cobc` tests:** On 31–513 line modules, keeping `Stage0Program.java` and `manifest.json` in context across ~60 `swe-2-1-high` steps increased cached cumulative input tokens (`4.27M` vs `3.12M`) while slightly reducing non-cached input tokens (`135.6k` vs `146.7k`, `-7.6%`) and avoiding the 30-minute timeout (`938 s` vs `1,115 s` including timeout). On the 31-line `COMP-FARES`, `legible` was pure overhead — matching the earlier ORCA finding on small files.
+4. **Where Legible's real advantage sits:** Legible's large accuracy (`0/6 -> 6/6`) and speed (`4.58x`) win occurs when **no standalone `cobc` executable exists** — mainframe CICS, VSAM, DB2, and multi-file batch programs where `Stage0Program` + `HostEnv` synthesize an executable byte-level reference and fuzz harness that `raw` agents otherwise lack.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

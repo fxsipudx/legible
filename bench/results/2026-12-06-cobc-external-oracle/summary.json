@@ -1,0 +1,403 @@
+{
+  "oracle": "GnuCOBOL cobc 3.2.0 native executable",
+  "oracle_meta": {
+    "compiler_frozen_sha": "a8ed0157e73105bc82ba6318beca93fd986996a3",
+    "cobc_version": "3.2.0",
+    "programs": {
+      "COMP-FARES": {
+        "repo": "DaherDjama/COBOL-Enterprise-Transaction-Engine",
+        "lines": 31,
+        "stage0_vs_cobc_exact_runs": 200,
+        "stage0_vs_cobc_bytes_runs": 200,
+        "heldout_total": 200,
+        "stage0_vs_cobc_pass_rate": 1.0
+      },
+      "DATEUTIL": {
+        "repo": "blulas/core-banking-cobol-demo",
+        "lines": 293,
+        "stage0_vs_cobc_exact_runs": 200,
+        "stage0_vs_cobc_bytes_runs": 200,
+        "heldout_total": 200,
+        "stage0_vs_cobc_pass_rate": 1.0
+      },
+      "OFACSCRN": {
+        "repo": "blulas/core-banking-cobol-demo",
+        "lines": 513,
+        "stage0_vs_cobc_exact_runs": 0,
+        "stage0_vs_cobc_bytes_runs": 0,
+        "heldout_total": 200,
+        "stage0_vs_cobc_pass_rate": 0.0
+      }
+    }
+  },
+  "smoke_seed": 42,
+  "smoke_runs_given_to_both": 5,
+  "heldout_seed": 99999,
+  "heldout_runs_per_program": 200,
+  "conditions": {
+    "legible": {
+      "n": 6,
+      "compile_rate": 1.0,
+      "cobc_heldout_pass_rate_mean": 1.0,
+      "cobc_exact_100pct_rate": 1.0,
+      "input_tokens_mean": 4267218.333333333,
+      "noncached_input_tokens_mean": 135623.66666666666,
+      "output_tokens_mean": 35668.5,
+      "total_steps_mean": 60.333333333333336,
+      "elapsed_seconds_mean": 938.2066755692164
+    },
+    "raw": {
+      "n": 5,
+      "compile_rate": 1.0,
+      "cobc_heldout_pass_rate_mean": 1.0,
+      "cobc_exact_100pct_rate": 1.0,
+      "input_tokens_mean": 3115084.8,
+      "noncached_input_tokens_mean": 146726.4,
+      "output_tokens_mean": 34811.8,
+      "total_steps_mean": 59.8,
+      "elapsed_seconds_mean": 978.4825814247131
+    }
+  },
+  "rows": [
+    {
+      "program": "COMP-FARES",
+      "condition": "legible",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 3314670,
+      "cached_tokens": 3121664,
+      "noncached_input_tokens": 193006,
+      "output_tokens": 28541,
+      "total_steps": 64,
+      "elapsed_seconds": 1107.5976388454437,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "COMP-FARES",
+      "condition": "raw",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 1744659,
+      "cached_tokens": 1675552,
+      "noncached_input_tokens": 69107,
+      "output_tokens": 25648,
+      "total_steps": 46,
+      "elapsed_seconds": 499.34725189208984,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "DATEUTIL",
+      "condition": "legible",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 5534875,
+      "cached_tokens": 5406240,
+      "noncached_input_tokens": 128635,
+      "output_tokens": 35604,
+      "total_steps": 75,
+      "elapsed_seconds": 1052.5189430713654,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "DATEUTIL",
+      "condition": "raw",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 6007675,
+      "cached_tokens": 5666304,
+      "noncached_input_tokens": 341371,
+      "output_tokens": 43558,
+      "total_steps": 85,
+      "elapsed_seconds": 1519.54261302948,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 4
+      }
+    },
+    {
+      "program": "OFACSCRN",
+      "condition": "legible",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 6946421,
+      "cached_tokens": 6782304,
+      "noncached_input_tokens": 164117,
+      "output_tokens": 52484,
+      "total_steps": 72,
+      "elapsed_seconds": 1537.8904230594635,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "OFACSCRN",
+      "condition": "raw",
+      "replicate": 1,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 0,
+      "total_runs": 200,
+      "cobc_pass_rate": 0.0,
+      "cobc_exact_100pct": 0.0,
+      "input_tokens": null,
+      "cached_tokens": null,
+      "noncached_input_tokens": null,
+      "output_tokens": null,
+      "total_steps": null,
+      "elapsed_seconds": null,
+      "served_model_names": null,
+      "infrastructure_error": "Command '['/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin', '--sandbox', '--permission-mode', 'autonomous', '--process-model', 'in-process', '--model', 'swe-2-1-high', '--config', '/tmp/legible-cobcbench-b8yycx2c/devin-config.json', '--print', '--prompt-file', '/tmp/legible-cobcbench-b8yycx2c/workspace/prompt.md', '--export', '/tmp/legible-cobcbench-b8yycx2c/transcript.atif.json', '--respect-workspace-trust', 'false']' timed out after 1800 seconds",
+      "first_diff": "case=0 exception=java.lang.UnsupportedOperationException:CandidateProgram not yet implemented OFAC-SCREEN-PARMS@113 exp=43 act=36",
+      "security_audit": null
+    },
+    {
+      "program": "COMP-FARES",
+      "condition": "legible",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 1833689,
+      "cached_tokens": 1753184,
+      "noncached_input_tokens": 80505,
+      "output_tokens": 24915,
+      "total_steps": 42,
+      "elapsed_seconds": 323.4961531162262,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 2
+      }
+    },
+    {
+      "program": "COMP-FARES",
+      "condition": "raw",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 1694588,
+      "cached_tokens": 1568256,
+      "noncached_input_tokens": 126332,
+      "output_tokens": 20362,
+      "total_steps": 50,
+      "elapsed_seconds": 774.4942281246185,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 1
+      }
+    },
+    {
+      "program": "DATEUTIL",
+      "condition": "legible",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 3257936,
+      "cached_tokens": 3149760,
+      "noncached_input_tokens": 108176,
+      "output_tokens": 36029,
+      "total_steps": 53,
+      "elapsed_seconds": 693.5055553913116,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "DATEUTIL",
+      "condition": "raw",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 3058054,
+      "cached_tokens": 2965472,
+      "noncached_input_tokens": 92582,
+      "output_tokens": 39228,
+      "total_steps": 62,
+      "elapsed_seconds": 999.7186200618744,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "OFACSCRN",
+      "condition": "legible",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 4715719,
+      "cached_tokens": 4576416,
+      "noncached_input_tokens": 139303,
+      "output_tokens": 36438,
+      "total_steps": 56,
+      "elapsed_seconds": 914.231339931488,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 0
+      }
+    },
+    {
+      "program": "OFACSCRN",
+      "condition": "raw",
+      "replicate": 2,
+      "compiles": true,
+      "standalone_clean": true,
+      "passed_runs": 200,
+      "total_runs": 200,
+      "cobc_pass_rate": 1.0,
+      "cobc_exact_100pct": 1.0,
+      "input_tokens": 3070448,
+      "cached_tokens": 2966208,
+      "noncached_input_tokens": 104240,
+      "output_tokens": 45263,
+      "total_steps": 56,
+      "elapsed_seconds": 1099.310194015503,
+      "served_model_names": [
+        "SWE-2.1 High",
+        "swe-2-1-high"
+      ],
+      "infrastructure_error": null,
+      "first_diff": null,
+      "security_audit": {
+        "web_tool_calls": 0,
+        "network_command_calls": 0,
+        "denied_root_references": 0,
+        "parent_traversal_references": 5
+      }
+    }
+  ]
+}
