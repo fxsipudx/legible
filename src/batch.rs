@@ -12,6 +12,7 @@ pub struct BatchOptions<'a> {
     pub out_dir: &'a Path,
     pub copy_paths: &'a [PathBuf],
     pub source_format: &'a str,
+    pub encoding: &'a str,
     pub format: &'a str,
     pub jobs: usize,
 }
@@ -143,10 +144,11 @@ fn process_one(
         error: Some(error),
     };
 
-    let expanded = match source::expand_source_with_options(
+    let expanded = match source::expand_source_with_encoding(
         path,
         options.copy_paths,
         options.source_format,
+        options.encoding,
         copy_cache,
         false,
     ) {

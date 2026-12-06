@@ -87,9 +87,36 @@ target/release/legible \
   --jobs 8
 ```
 
+Corpus index and transitive queries:
+
+```sh
+target/release/legible \
+  --index path/to/cobol-tree \
+  --out-dir /tmp/legible-index \
+  --copy-path path/to/copybooks \
+  --jobs 8
+
+target/release/legible \
+  --index-dir /tmp/legible-index \
+  --index-query summary \
+  --index-query impact:COPYBOOK.INC \
+  --index-query closure:PROGRAM \
+  --index-query callers:TARGET \
+  --index-query dynamic-calls:VARIABLE \
+  --index-query uncalled:PREFIX
+```
+
+`--index` writes `programs.jsonl`, `calls.jsonl`, `copies.jsonl`,
+`procedures.jsonl`, `edges.jsonl`, `flows.jsonl`, `diagnostics.jsonl`, and an
+`INDEX_GUIDE.md` describing the schema. `--index-query` may be repeated and
+supports `summary`, `impact:COPYBOOK`, `closure:PROGRAM`, `callers:TARGET`,
+`dynamic-calls[:VAR]`, and `uncalled[:PREFIX]`; use `--format jsonl` for
+machine-readable query output.
+
 Options:
 
 - `--source-format auto|fixed|free` — defaults to `auto`
+- `--encoding ENC` — input encoding; defaults to `auto`. Supported values: `utf8`, `eucjp`, `shiftjis`/`sjis`/`cp932`, EBCDIC `cp037`, `cp1047`, `cp500`, `cp930`, and `cp939`. Auto-detects UTF-8, EUC-JP, Shift-JIS, and obvious EBCDIC CP037. CP930/CP939 host DBCS spans are replaced explicitly with U+FFFD and reported as `ebcdic-dbcs-unmapped`.
 - `--format text|jsonl` — defaults to `text`
 - `--select QUERY` — emit a compact structural slice instead of the full artifact; may be repeated
 - `--evidence` — with `--select`, append source-line evidence to copy/call/flow and PERFORM/GO TO edge records
@@ -144,3 +171,7 @@ target/release/legible corpora/orca/cobol/orca00/ORCGM01.CBL \
   --out /tmp/orcgm01.legible
 scripts/orca_context_probe.sh
 ```
+
+## License
+
+Legible is available under either the MIT license (`LICENSE-MIT`) or the Apache License, Version 2.0 (`LICENSE-APACHE`), at your option.

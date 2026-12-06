@@ -1067,3 +1067,399 @@ fn undelimited_copy_replacing_uses_identifier_boundaries_outside_literals() {
         .iter()
         .any(|item| item.name == "MY-NEW-NAME"));
 }
+
+fn cp037_encode(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|ch| match ch {
+            ' ' => 0x40,
+            'A'..='I' => 0xC1 + (ch as u8 - b'A'),
+            'J'..='R' => 0xD1 + (ch as u8 - b'J'),
+            'S'..='Z' => 0xE2 + (ch as u8 - b'S'),
+            'a'..='i' => 0x81 + (ch as u8 - b'a'),
+            'j'..='r' => 0x91 + (ch as u8 - b'j'),
+            's'..='z' => 0xA2 + (ch as u8 - b's'),
+            '0'..='9' => 0xF0 + (ch as u8 - b'0'),
+            '.' => 0x4B,
+            ',' => 0x6B,
+            '"' => 0x7F,
+            '\'' => 0x7D,
+            '*' => 0x5C,
+            '/' => 0x61,
+            '-' => 0x60,
+            '(' => 0x4D,
+            ')' => 0x5D,
+            _ => panic!("unsupported cp037 test character {ch:?}"),
+        })
+        .collect()
+}
+
+fn cp037_lines(lines: &[&str], newline: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in lines {
+        out.extend_from_slice(&cp037_encode(line));
+        if newline {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn cp037_fixed_format_decodes_columns_comments_calls_and_flows() {
+    let dir = temp_dir("cp037-fixed");
+    let program_path = dir.join("EBTEST.CBL");
+    let lines = [
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. EBTEST.",
+        "       DATA DIVISION.",
+        "       WORKING-STORAGE SECTION.",
+        "       01  WS-A PIC X(8).",
+        "       PROCEDURE DIVISION.",
+        "       MAIN SECTION.",
+        "      *    PERFORM DEAD",
+        "           MOVE \"ABC\" TO WS-A",
+        "           CALL \"SUBPGM\"",
+        "           PERFORM PART-A",
+        "           EXIT PROGRAM.",
+        "       PART-A SECTION.",
+        "           EXIT.",
+        "       DEAD SECTION.",
+        "           EXIT.",
+    ];
+    fs::write(&program_path, cp037_lines(&lines, true)).unwrap();
+
+    for encoding in ["cp037", "auto"] {
+        let expanded = source::expand_source_with_encoding(
+            &program_path,
+            &[],
+            "fixed",
+            encoding,
+            &source::CopyCache::new(),
+            true,
+        )
+        .unwrap();
+        let program = parse::analyze(expanded, program_path.clone());
+        assert_eq!(program.program_id, "EBTEST");
+        let main = program
+            .procedures
+            .iter()
+            .find(|node| node.name == "MAIN")
+            .unwrap();
+        assert!(main.calls.iter().any(|call| call.target == "SUBPGM"));
+        assert!(main
+            .refs
+            .iter()
+            .any(|reference| reference.target == "PART-A"));
+        assert!(main.refs.iter().all(|reference| reference.target != "DEAD"));
+        assert!(main.flows.iter().any(|flow| {
+            flow.op == "MOVE" && flow.reads == ["literal:ABC"] && flow.writes == ["WS-A"]
+        }));
+        assert_eq!(
+            program
+                .procedures
+                .iter()
+                .find(|node| node.name == "DEAD")
+                .unwrap()
+                .reach_label(),
+            "none"
+        );
+    }
+}
+
+#[test]
+fn cp037_card_images_split_every_eighty_bytes_without_newlines() {
+    let dir = temp_dir("cp037-cards");
+    let program_path = dir.join("CARD01.CBL");
+    let lines = [
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. CARD01.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN SECTION.",
+        "           DISPLAY \"HI\".",
+        "           EXIT PROGRAM.",
+    ];
+    let mut bytes = Vec::new();
+    for line in lines {
+        let encoded = cp037_encode(line);
+        assert!(encoded.len() < 80);
+        bytes.extend_from_slice(&encoded);
+        bytes.extend(std::iter::repeat(0x40).take(80 - encoded.len()));
+    }
+    fs::write(&program_path, bytes).unwrap();
+
+    let expanded = source::expand_source_with_encoding(
+        &program_path,
+        &[],
+        "auto",
+        "cp037",
+        &source::CopyCache::new(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(expanded.physical_lines, 6);
+    let program = parse::analyze(expanded, program_path);
+    assert_eq!(program.program_id, "CARD01");
+    assert_eq!(program.procedures.len(), 1);
+    assert_eq!(program.procedures[0].name, "MAIN");
+}
+
+#[test]
+fn cp930_shift_out_in_host_dbcs_marks_replacements_and_keeps_sbcs_structure() {
+    let dir = temp_dir("cp930-dbcs");
+    let program_path = dir.join("DBCS01.CBL");
+    let mut bytes = Vec::new();
+    for line in [
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. DBCS01.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN SECTION.",
+    ] {
+        bytes.extend_from_slice(&cp037_encode(line));
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(&cp037_encode("           DISPLAY \""));
+    bytes.extend_from_slice(&[0x0E, 0x42, 0x42, 0x0F]);
+    bytes.extend_from_slice(&cp037_encode("\"."));
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&cp037_encode("           EXIT PROGRAM."));
+    bytes.push(b'\n');
+    fs::write(&program_path, bytes).unwrap();
+
+    let expanded = source::expand_source_with_encoding(
+        &program_path,
+        &[],
+        "fixed",
+        "cp930",
+        &source::CopyCache::new(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        expanded
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.kind == "ebcdic-dbcs-unmapped")
+            .count(),
+        1
+    );
+    assert!(expanded
+        .lines
+        .iter()
+        .any(|line| line.text.contains('\u{FFFD}')));
+    let program = parse::analyze(expanded, program_path);
+    assert_eq!(program.program_id, "DBCS01");
+    assert_eq!(program.procedures.len(), 1);
+    assert_eq!(program.procedures[0].name, "MAIN");
+}
+
+#[test]
+fn cli_rejects_unknown_encoding_with_supported_values() {
+    let dir = temp_dir("encoding-cli-validation");
+    let program_path = dir.join("PLAIN.CBL");
+    fs::write(
+        &program_path,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. PLAIN.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_legible"))
+        .arg(&program_path)
+        .arg("--encoding")
+        .arg("not-an-encoding")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("supported encodings"));
+    assert!(stderr.contains("cp037"));
+    assert!(stderr.contains("cp939"));
+}
+
+fn write_index_fixture_program(dir: &std::path::Path, name: &str, body: &str) {
+    fs::write(
+        dir.join(format!("{name}.CBL")),
+        format!("       IDENTIFICATION DIVISION.\n       PROGRAM-ID. {name}.\n{body}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn index_build_and_queries_cover_transitive_corpus_facts() {
+    let dir = temp_dir("index-queries");
+    let corpus = dir.join("corpus");
+    let copy_dir = corpus.join("copy");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::write(copy_dir.join("CHILD.INC"), "       01  CHILD-X PIC X.\n").unwrap();
+    fs::write(
+        copy_dir.join("PARENT.INC"),
+        "       01  PARENT-X PIC X.\n       COPY CHILD.INC.\n",
+    )
+    .unwrap();
+
+    write_index_fixture_program(
+        &corpus,
+        "ROOT",
+        concat!(
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       COPY PARENT.INC.\n",
+            "       01  TARGET-PGM PIC X(8).\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           MOVE \"B\" TO TARGET-PGM\n",
+            "           CALL \"A\"\n",
+            "           CALL \"MONFUNC\"\n",
+            "           CALL TARGET-PGM\n",
+            "           EXIT PROGRAM.\n",
+            "       DEAD SECTION.\n",
+            "           CALL \"DTARGET\"\n",
+            "           EXIT.\n",
+        ),
+    );
+    write_index_fixture_program(
+        &corpus,
+        "A",
+        concat!(
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           CALL \"B\"\n",
+            "           CALL \"DTARGET\"\n",
+            "           CALL \"coblog\"\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    );
+    write_index_fixture_program(
+        &corpus,
+        "B",
+        concat!(
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           CALL \"C\"\n",
+            "           CALL \"kanaconv\"\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    );
+    write_index_fixture_program(
+        &corpus,
+        "C",
+        concat!(
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    );
+    write_index_fixture_program(
+        &corpus,
+        "DIRECT",
+        concat!(
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       COPY CHILD.INC.\n",
+            "       PROCEDURE DIVISION.\n",
+            "       MAIN SECTION.\n",
+            "           EXIT PROGRAM.\n",
+        ),
+    );
+    for name in ["ORCXXXX01", "ORCXXXX02", "ORCXXXX03"] {
+        write_index_fixture_program(
+            &corpus,
+            name,
+            concat!(
+                "       PROCEDURE DIVISION.\n",
+                "       MAIN SECTION.\n",
+                "           EXIT PROGRAM.\n",
+            ),
+        );
+    }
+
+    let binary = env!("CARGO_BIN_EXE_legible");
+    let index_dir = dir.join("idx");
+    let build = Command::new(binary)
+        .arg("--index")
+        .arg(&corpus)
+        .arg("--out-dir")
+        .arg(&index_dir)
+        .arg("--copy-path")
+        .arg(&copy_dir)
+        .arg("--jobs")
+        .arg("2")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "index build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let build_stdout = String::from_utf8_lossy(&build.stdout);
+    assert!(build_stdout.contains("index-stats programs=8"));
+    assert!(index_dir.join("INDEX_GUIDE.md").is_file());
+
+    let output = Command::new(binary)
+        .arg("--index-dir")
+        .arg(&index_dir)
+        .arg("--index-query")
+        .arg("summary")
+        .arg("--index-query")
+        .arg("impact:CHILD.INC")
+        .arg("--index-query")
+        .arg("closure:ROOT")
+        .arg("--index-query")
+        .arg("callers:DTARGET")
+        .arg("--index-query")
+        .arg("dynamic-calls:TARGET-PGM")
+        .arg("--index-query")
+        .arg("uncalled:ORCXXXX")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "index query failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("summary programs=8"));
+    assert!(text.contains("direct program=DIRECT file=DIRECT.CBL"));
+    assert!(text.contains("indirect program=ROOT via=PARENT.INC"));
+    assert!(text.contains("impact-stats direct_programs=1 indirect_programs=1 affected_programs=2"));
+    assert!(text.contains("query select=closure:ROOT matches=3"));
+    assert!(text.contains("reach-prog program=A depth=1 path=A.CBL"));
+    assert!(text.contains("reach-prog program=B depth=2 path=B.CBL"));
+    assert!(text.contains("reach-prog program=C depth=3 path=C.CBL"));
+    assert!(text.contains("external-target target=MONFUNC"));
+    assert!(text.contains("external-target target=coblog"));
+    assert!(text.contains("external-target target=kanaconv"));
+    assert!(text.contains("dynamic-boundary program=ROOT from=MAIN target=variable:TARGET-PGM"));
+    assert!(text.contains("caller program=A from=MAIN from_reach=entry"));
+    assert!(text.contains("caller program=ROOT from=DEAD from_reach=none"));
+    assert!(text.contains("caller-stats total_calls=2 live_programs=1 dead_only_programs=1"));
+    assert!(text.contains("dynamic-call program=ROOT from=MAIN"));
+    assert!(text.contains("candidate-literal program=ROOT from=MAIN line=9 value=B"));
+    assert!(text.contains("uncalled program=ORCXXXX01"));
+    assert!(text.contains("uncalled program=ORCXXXX02"));
+    assert!(text.contains("uncalled program=ORCXXXX03"));
+
+    let jsonl = Command::new(binary)
+        .arg("--index-dir")
+        .arg(&index_dir)
+        .arg("--format")
+        .arg("jsonl")
+        .arg("--index-query")
+        .arg("closure:ROOT")
+        .arg("--index-query")
+        .arg("impact:CHILD")
+        .output()
+        .unwrap();
+    assert!(jsonl.status.success());
+    let jsonl = String::from_utf8_lossy(&jsonl.stdout);
+    assert!(jsonl
+        .lines()
+        .all(|line| line.starts_with('{') && line.ends_with('}')));
+    assert!(jsonl.contains("\"type\":\"reach-prog\",\"program\":\"A\",\"depth\":1"));
+    assert!(jsonl.contains("\"type\":\"direct\",\"program\":\"DIRECT\""));
+    assert!(jsonl.contains("\"type\":\"indirect\",\"program\":\"ROOT\",\"via\":\"PARENT.INC\""));
+}

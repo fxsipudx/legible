@@ -9,12 +9,14 @@
   `target/release/legible corpora/orca/cobol/orca00/ORCGM01.CBL --copy-path corpora/orca/cobol/copy --out /tmp/orcgm01.legible`
 - ORCA batch test:
   `target/release/legible --batch corpora/orca/cobol --out-dir /tmp/legible-orca-out --copy-path corpora/orca/cobol/copy --jobs 8`
+- ORCA index & query smoke test:
+  `target/release/legible --index corpora/orca/cobol --out-dir /tmp/legible-orca-index --copy-path corpora/orca/cobol/copy --jobs 8 && target/release/legible --index-dir /tmp/legible-orca-index --index-query summary --index-query impact:CPSK3101.INC --index-query closure:ORCSTEIKI01`
 - ORCA deterministic probe/context measurement:
   `scripts/orca_context_probe.sh`
 - Benchmark harness tests:
-  `python3 -m unittest bench/test_benchmark.py -v`
-- Benchmark v2 oracle audit:
-  `python3 bench/audit_v2_oracle.py`
+  `python3 -m unittest bench/test_benchmark.py bench/test_xprog.py -v`
+- Benchmark v2 & xprog oracle audits:
+  `python3 bench/audit_v2_oracle.py && python3 bench/audit_xprog_oracle.py`
 
 ## macOS build note
 

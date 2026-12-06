@@ -1,3 +1,4 @@
+use crate::ebcdic::{CP037, CP1027_SBCS, CP1047, CP290_SBCS, CP500};
 use crate::model::{
     CopyEvent, Diagnostic, EvidenceLine, ExpandedSource, SourceFormat, SourceLine, Token,
     TokenKind, TokenStr,
@@ -20,8 +21,8 @@ pub struct CopyCache {
 #[derive(Default)]
 struct CopyCacheInner {
     resolved: HashMap<String, Option<PathBuf>>,
-    normalized: HashMap<(String, bool), Arc<CachedCopy>>,
-    expanded: HashMap<(String, bool), Arc<CopyExpansion>>,
+    normalized: HashMap<(String, bool, SourceEncoding), Arc<CachedCopy>>,
+    expanded: HashMap<(String, bool, SourceEncoding), Arc<CopyExpansion>>,
     canonical: HashMap<PathBuf, String>,
     dirs: HashMap<PathBuf, Option<Arc<DirIndex>>>,
 }
@@ -32,6 +33,7 @@ struct CachedCopy {
     line_tokens: Arc<[Option<Arc<[Token]>>]>,
     line_is_copy: Arc<[bool]>,
     evidence_lines: Option<Arc<[EvidenceLine]>>,
+    diagnostics: Arc<[Diagnostic]>,
 }
 
 struct CopyExpansion {
@@ -157,7 +159,7 @@ struct NormalizedCopyMemoEntry {
 }
 
 thread_local! {
-    static NORMALIZED_COPY_MEMO: RefCell<HashMap<PathBuf, NormalizedCopyMemoEntry>> =
+    static NORMALIZED_COPY_MEMO: RefCell<HashMap<(PathBuf, SourceEncoding), NormalizedCopyMemoEntry>> =
         RefCell::new(HashMap::new());
 }
 
@@ -284,11 +286,42 @@ pub fn expand_source_with_options(
     copy_cache: &CopyCache,
     include_evidence: bool,
 ) -> io::Result<ExpandedSource> {
+    expand_source_with_encoding(
+        input,
+        extra_copy_paths,
+        format_arg,
+        "auto",
+        copy_cache,
+        include_evidence,
+    )
+}
+
+pub fn expand_source_with_encoding(
+    input: &Path,
+    extra_copy_paths: &[PathBuf],
+    format_arg: &str,
+    encoding_arg: &str,
+    copy_cache: &CopyCache,
+    include_evidence: bool,
+) -> io::Result<ExpandedSource> {
+    let Some(requested_encoding) = parse_encoding(encoding_arg) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "unknown encoding '{encoding_arg}'; supported encodings: {}",
+                supported_encodings()
+            ),
+        ));
+    };
     let read_started = Instant::now();
     let bytes = fs::read(input)?;
     let read_us = read_started.elapsed().as_micros();
     let byte_len = bytes.len();
-    let encoding = detect_encoding(&bytes);
+    let encoding = if requested_encoding == SourceEncoding::Auto {
+        detect_encoding(&bytes)
+    } else {
+        requested_encoding
+    };
     let detected = match format_arg {
         "fixed" => SourceFormat::Fixed,
         "free" => SourceFormat::Free,
@@ -296,7 +329,7 @@ pub fn expand_source_with_options(
     };
     let input_name = input.to_string_lossy().to_string();
     let normalize_started = Instant::now();
-    let (lines, physical_lines, evidence_lines) =
+    let (lines, physical_lines, evidence_lines, normalization_diagnostics) =
         normalize_lines(&bytes, &input_name, detected, encoding, include_evidence);
     let normalize_us = normalize_started.elapsed().as_micros();
     let evidence_seen = if include_evidence {
@@ -312,11 +345,12 @@ pub fn expand_source_with_options(
         extra_copy_paths,
         copy_cache: copy_cache.clone(),
         copies: Vec::new(),
-        diagnostics: Vec::new(),
+        diagnostics: normalization_diagnostics,
         stack: Vec::new(),
         evidence_lines,
         evidence_seen,
         include_evidence,
+        encoding: requested_encoding,
     };
     let mut out = ExpansionOut::new(include_evidence);
     let copy_expand_started = Instant::now();
@@ -357,6 +391,7 @@ struct ExpandState<'a> {
     evidence_lines: Vec<EvidenceLine>,
     evidence_seen: HashSet<(String, usize)>,
     include_evidence: bool,
+    encoding: SourceEncoding,
 }
 
 impl<'a> ExpandState<'a> {
@@ -392,8 +427,9 @@ impl<'a> ExpandState<'a> {
         path: &Path,
         include_evidence: bool,
     ) -> io::Result<Arc<CachedCopy>> {
+        let memo_key = (path.to_path_buf(), self.encoding);
         if let Some(value) = NORMALIZED_COPY_MEMO.with(|memo| {
-            memo.borrow().get(path).and_then(|entry| {
+            memo.borrow().get(&memo_key).and_then(|entry| {
                 if include_evidence {
                     entry.with_evidence.as_ref()
                 } else {
@@ -405,7 +441,7 @@ impl<'a> ExpandState<'a> {
             return Ok(value);
         }
         let key = self.copy_cache.canonical_key(path);
-        let cache_key = (key, include_evidence);
+        let cache_key = (key, include_evidence, self.encoding);
         if let Some(value) = self
             .copy_cache
             .inner
@@ -419,9 +455,13 @@ impl<'a> ExpandState<'a> {
         }
         let bytes = fs::read(path)?;
         let copy_name = path.to_string_lossy().to_string();
-        let encoding = detect_encoding(&bytes);
+        let encoding = if self.encoding == SourceEncoding::Auto {
+            detect_encoding(&bytes)
+        } else {
+            self.encoding
+        };
         let format = detect_format_with_encoding(&bytes, encoding);
-        let (lines, _, evidence_lines) =
+        let (lines, _, evidence_lines, diagnostics) =
             normalize_lines(&bytes, &copy_name, format, encoding, include_evidence);
         let mut interner = TokenInterner::default();
         let cached_file_id = lines
@@ -449,6 +489,7 @@ impl<'a> ExpandState<'a> {
             line_tokens: Arc::from(line_tokens),
             line_is_copy: Arc::from(line_is_copy),
             evidence_lines: include_evidence.then_some(Arc::from(evidence_lines)),
+            diagnostics: Arc::from(diagnostics),
         });
         self.copy_cache
             .inner
@@ -458,7 +499,7 @@ impl<'a> ExpandState<'a> {
             .insert(cache_key.clone(), value.clone());
         NORMALIZED_COPY_MEMO.with(|memo| {
             let mut memo = memo.borrow_mut();
-            let entry = memo.entry(path.to_path_buf()).or_default();
+            let entry = memo.entry(memo_key).or_default();
             if include_evidence {
                 entry.with_evidence = Some(value.clone());
             } else {
@@ -475,7 +516,7 @@ impl<'a> ExpandState<'a> {
         cached: &Arc<CachedCopy>,
         include_evidence: bool,
     ) -> Arc<CopyExpansion> {
-        let cache_key = (copy_key.to_string(), include_evidence);
+        let cache_key = (copy_key.to_string(), include_evidence, self.encoding);
         if let Some(value) = self
             .copy_cache
             .inner
@@ -497,7 +538,9 @@ impl<'a> ExpandState<'a> {
             evidence_lines: Vec::new(),
             evidence_seen: HashSet::new(),
             include_evidence,
+            encoding: self.encoding,
         };
+        state.add_copy_diagnostics(copy_path, cached);
         let mut out = ExpansionOut::new(include_evidence);
         state.expand_lines(LineSet::cached(cached), copy_path, 0, &mut out, true);
 
@@ -559,9 +602,29 @@ impl<'a> ExpandState<'a> {
             copy.depth += root_entry_depth;
             self.copies.push(copy);
         }
-        self.diagnostics
-            .extend(expansion.diagnostics.iter().cloned());
+        for diagnostic in expansion.diagnostics.iter() {
+            self.push_diagnostic_once(diagnostic.clone());
+        }
         self.add_evidence(&expansion.evidence_lines);
+    }
+
+    fn push_diagnostic_once(&mut self, diagnostic: Diagnostic) {
+        if !self.diagnostics.iter().any(|existing| {
+            existing.severity == diagnostic.severity
+                && existing.kind == diagnostic.kind
+                && existing.file == diagnostic.file
+                && existing.line == diagnostic.line
+                && existing.target == diagnostic.target
+                && existing.message == diagnostic.message
+        }) {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    fn add_copy_diagnostics(&mut self, _copy_path: &Path, cached: &Arc<CachedCopy>) {
+        for diagnostic in cached.diagnostics.iter() {
+            self.push_diagnostic_once(diagnostic.clone());
+        }
     }
 
     fn add_evidence(&mut self, lines: &Arc<[EvidenceLine]>) {
@@ -683,6 +746,7 @@ impl<'a> ExpandState<'a> {
                                                         out,
                                                     );
                                                 } else {
+                                                    self.add_copy_diagnostics(&copy_path, &cached);
                                                     self.expand_lines(
                                                         LineSet::cached(&cached),
                                                         &copy_path,
@@ -692,6 +756,7 @@ impl<'a> ExpandState<'a> {
                                                     );
                                                 }
                                             } else {
+                                                self.add_copy_diagnostics(&copy_path, &cached);
                                                 let mut expanded = ExpansionOut::lines_only();
                                                 self.expand_lines(
                                                     LineSet::cached(&cached),
@@ -1177,16 +1242,77 @@ fn canonical_key_uncached(path: &Path) -> String {
         .to_lowercase()
 }
 
-#[derive(Clone, Copy)]
-enum SourceEncoding {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceEncoding {
+    Auto,
     Utf8,
     EucJp,
     ShiftJis,
+    Cp037,
+    Cp1047,
+    Cp500,
+    Cp930,
+    Cp939,
+}
+
+impl SourceEncoding {
+    fn is_ebcdic(self) -> bool {
+        matches!(
+            self,
+            SourceEncoding::Cp037
+                | SourceEncoding::Cp1047
+                | SourceEncoding::Cp500
+                | SourceEncoding::Cp930
+                | SourceEncoding::Cp939
+        )
+    }
+
+    fn is_host_dbcs(self) -> bool {
+        matches!(self, SourceEncoding::Cp930 | SourceEncoding::Cp939)
+    }
+
+    fn ebcdic_table(self) -> Option<&'static [u16; 256]> {
+        match self {
+            SourceEncoding::Cp037 => Some(&CP037),
+            SourceEncoding::Cp1047 => Some(&CP1047),
+            SourceEncoding::Cp500 => Some(&CP500),
+            SourceEncoding::Cp930 => Some(&CP290_SBCS),
+            SourceEncoding::Cp939 => Some(&CP1027_SBCS),
+            _ => None,
+        }
+    }
+}
+
+pub fn parse_encoding(value: &str) -> Option<SourceEncoding> {
+    let normalized = value
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | '_'))
+        .collect::<String>();
+    Some(match normalized.as_str() {
+        "auto" => SourceEncoding::Auto,
+        "utf8" => SourceEncoding::Utf8,
+        "eucjp" => SourceEncoding::EucJp,
+        "shiftjis" | "sjis" | "cp932" => SourceEncoding::ShiftJis,
+        "cp037" | "ibm037" | "ebcdicus" => SourceEncoding::Cp037,
+        "cp1047" | "ibm1047" => SourceEncoding::Cp1047,
+        "cp500" | "ibm500" => SourceEncoding::Cp500,
+        "cp930" | "ibm930" => SourceEncoding::Cp930,
+        "cp939" | "ibm939" => SourceEncoding::Cp939,
+        _ => return None,
+    })
+}
+
+pub fn supported_encodings() -> &'static str {
+    "auto, utf8, eucjp, shiftjis (sjis, cp932), cp037 (ibm037, ebcdicus), cp1047 (ibm1047), cp500 (ibm500), cp930 (ibm930), cp939 (ibm939)"
 }
 
 fn detect_encoding(bytes: &[u8]) -> SourceEncoding {
     if std::str::from_utf8(bytes).is_ok() {
         return SourceEncoding::Utf8;
+    }
+    if looks_like_ebcdic(bytes) {
+        return SourceEncoding::Cp037;
     }
 
     let mut euc_score = 0i32;
@@ -1234,6 +1360,26 @@ fn detect_encoding(bytes: &[u8]) -> SourceEncoding {
     }
 }
 
+fn looks_like_ebcdic(bytes: &[u8]) -> bool {
+    const IDENTIFICATION: [u8; 14] = [
+        0xC9, 0xC4, 0xC5, 0xD5, 0xE3, 0xC9, 0xC6, 0xC9, 0xC3, 0xC1, 0xE3, 0xC9, 0xD6, 0xD5,
+    ];
+    const PROCEDURE: [u8; 9] = [0xD7, 0xD9, 0xD6, 0xC3, 0xC5, 0xC4, 0xE4, 0xD9, 0xC5];
+    if bytes.is_empty() {
+        return false;
+    }
+    let spaces = bytes.iter().filter(|byte| **byte == 0x40).count();
+    if spaces * 5 < bytes.len() {
+        return false;
+    }
+    bytes
+        .windows(IDENTIFICATION.len())
+        .any(|window| window == IDENTIFICATION)
+        || bytes
+            .windows(PROCEDURE.len())
+            .any(|window| window == PROCEDURE)
+}
+
 fn is_shift_jis_trail(byte: u8) -> bool {
     (0x40..=0x7E).contains(&byte) || (0x80..=0xFC).contains(&byte)
 }
@@ -1244,10 +1390,94 @@ fn replacement_count(text: &str) -> usize {
 
 fn decode_source_bytes<'a>(bytes: &'a [u8], encoding: SourceEncoding) -> Cow<'a, str> {
     match encoding {
-        SourceEncoding::Utf8 => String::from_utf8_lossy(bytes),
+        SourceEncoding::Utf8 | SourceEncoding::Auto => String::from_utf8_lossy(bytes),
         SourceEncoding::EucJp => EUC_JP.decode(bytes).0,
         SourceEncoding::ShiftJis => SHIFT_JIS.decode(bytes).0,
+        SourceEncoding::Cp037
+        | SourceEncoding::Cp1047
+        | SourceEncoding::Cp500
+        | SourceEncoding::Cp930
+        | SourceEncoding::Cp939 => Cow::Owned(decode_ebcdic_bytes(bytes, encoding).0),
     }
+}
+
+fn decode_ebcdic_bytes(bytes: &[u8], encoding: SourceEncoding) -> (String, bool) {
+    let Some(table) = encoding.ebcdic_table() else {
+        return (String::from_utf8_lossy(bytes).into_owned(), false);
+    };
+    let mut out = String::with_capacity(bytes.len());
+    let mut saw_dbcs = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if encoding.is_host_dbcs() && byte == 0x0E {
+            saw_dbcs = true;
+            i += 1;
+            while i < bytes.len() && bytes[i] != 0x0F {
+                if i + 1 < bytes.len() && bytes[i + 1] != 0x0F {
+                    out.push('\u{FFFD}');
+                    i += 2;
+                } else {
+                    out.push('\u{FFFD}');
+                    i += 1;
+                }
+            }
+            if i < bytes.len() && bytes[i] == 0x0F {
+                i += 1;
+            }
+            continue;
+        }
+        if encoding.is_host_dbcs() && byte == 0x0F {
+            i += 1;
+            continue;
+        }
+        let scalar = u32::from(table[usize::from(byte)]);
+        out.push(char::from_u32(scalar).unwrap_or('\u{FFFD}'));
+        i += 1;
+    }
+    (out, saw_dbcs)
+}
+
+fn decode_indicator_byte(byte: u8, encoding: SourceEncoding) -> char {
+    if let Some(table) = encoding.ebcdic_table() {
+        char::from_u32(u32::from(table[usize::from(byte)])).unwrap_or('\u{FFFD}')
+    } else {
+        char::from(byte)
+    }
+}
+
+fn logical_records<'a>(bytes: &'a [u8], encoding: SourceEncoding) -> (Vec<&'a [u8]>, bool) {
+    if !encoding.is_ebcdic() {
+        return (
+            bytes.split(|byte| *byte == b'\n').collect(),
+            bytes.ends_with(b"\n"),
+        );
+    }
+
+    let delimiter = if bytes.contains(&0x0A) {
+        Some(0x0A)
+    } else if bytes.contains(&0x15) {
+        Some(0x15)
+    } else if bytes.contains(&0x25) {
+        Some(0x25)
+    } else {
+        None
+    };
+    if let Some(delimiter) = delimiter {
+        let mut records = Vec::new();
+        for raw in bytes.split(|byte| *byte == delimiter) {
+            if matches!(delimiter, 0x0A | 0x25) && raw.ends_with(&[0x0D]) {
+                records.push(&raw[..raw.len() - 1]);
+            } else {
+                records.push(raw);
+            }
+        }
+        return (records, bytes.ends_with(&[delimiter]));
+    }
+    if !bytes.is_empty() && bytes.len() % 80 == 0 {
+        return (bytes.chunks(80).collect(), false);
+    }
+    (vec![bytes], false)
 }
 
 #[allow(dead_code)]
@@ -1258,31 +1488,49 @@ fn detect_format(bytes: &[u8]) -> SourceFormat {
 fn detect_format_with_encoding(bytes: &[u8], encoding: SourceEncoding) -> SourceFormat {
     let mut fixed_votes = 0usize;
     let mut free_votes = 0usize;
-    for raw in bytes.split(|b| *b == b'\n').take(250) {
-        let line = if raw.ends_with(b"\r") {
+    let (records, _) = logical_records(bytes, encoding);
+    for raw in records.into_iter().take(250) {
+        let line = if !encoding.is_ebcdic() && raw.ends_with(b"\r") {
             &raw[..raw.len().saturating_sub(1)]
         } else {
             raw
         };
-        if line.iter().all(|b| b.is_ascii_whitespace()) {
+        if encoding.is_ebcdic() {
+            if decode_source_bytes(line, encoding).trim().is_empty() {
+                continue;
+            }
+        } else if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
         if line.len() >= 7 {
-            let sequenceish = line[..6].iter().all(|b| b.is_ascii_digit() || *b == b' ');
-            if sequenceish && matches!(line[6], b'*' | b'/' | b'-') {
+            let sequenceish = if encoding.is_ebcdic() {
+                line[..6]
+                    .iter()
+                    .all(|byte| (0xF0..=0xF9).contains(byte) || *byte == 0x40)
+            } else {
+                line[..6].iter().all(|b| b.is_ascii_digit() || *b == b' ')
+            };
+            let indicator = decode_indicator_byte(line[6], encoding);
+            if sequenceish && matches!(indicator, '*' | '/' | '-') {
                 fixed_votes += 3;
-            } else if sequenceish && line[6] == b' ' {
+            } else if sequenceish && indicator == ' ' {
                 fixed_votes += 1;
             }
         }
-        let leading = line.iter().take_while(|b| **b == b' ').count();
-        if line[leading..].starts_with(b"*>") {
+        let leading = if encoding.is_ebcdic() {
+            line.iter().take_while(|byte| **byte == 0x40).count()
+        } else {
+            line.iter().take_while(|b| **b == b' ').count()
+        };
+        if !encoding.is_ebcdic() && line[leading..].starts_with(b"*>") {
             free_votes += 2;
         }
         if leading < 6 {
             let upper = decode_source_bytes(line, encoding).to_uppercase();
             let trimmed = upper.trim_start();
-            if trimmed.starts_with("*>") && !line[leading..].starts_with(b"*>") {
+            if trimmed.starts_with("*>")
+                && (encoding.is_ebcdic() || !line[leading..].starts_with(b"*>"))
+            {
                 free_votes += 2;
             }
             if trimmed.starts_with("IDENTIFICATION DIVISION")
@@ -1303,7 +1551,12 @@ fn detect_format_with_encoding(bytes: &[u8], encoding: SourceEncoding) -> Source
 fn evidence_text(raw: &[u8], format: SourceFormat, encoding: SourceEncoding) -> String {
     let decoded = match format {
         SourceFormat::Fixed => {
-            if raw.len() <= 7 || matches!(raw[6], b'*' | b'/' | b'D' | b'd') {
+            if raw.len() <= 7
+                || matches!(
+                    decode_indicator_byte(raw[6], encoding),
+                    '*' | '/' | 'D' | 'd'
+                )
+            {
                 return String::new();
             }
             decode_source_bytes(&raw[7..raw.len().min(72)], encoding)
@@ -1326,16 +1579,29 @@ fn normalize_lines(
     format: SourceFormat,
     encoding: SourceEncoding,
     include_evidence: bool,
-) -> (Vec<SourceLine>, usize, Vec<EvidenceLine>) {
+) -> (Vec<SourceLine>, usize, Vec<EvidenceLine>, Vec<Diagnostic>) {
     let file_arc: Arc<str> = Arc::from(file);
     let mut lines: Vec<SourceLine> = Vec::new();
     let mut evidence_lines: Vec<EvidenceLine> = Vec::new();
+    let mut diagnostics = Vec::new();
     let mut physical = 0usize;
-    for raw in bytes.split(|b| *b == b'\n') {
+    let mut dbcs_reported = false;
+    let (records, trailing_delimiter) = logical_records(bytes, encoding);
+    for raw in records {
         physical += 1;
         let mut raw = raw;
-        if raw.ends_with(b"\r") {
+        if !encoding.is_ebcdic() && raw.ends_with(b"\r") {
             raw = &raw[..raw.len() - 1];
+        }
+        if !dbcs_reported && encoding.is_host_dbcs() && raw.contains(&0x0E) {
+            dbcs_reported = true;
+            diagnostics.push(Diagnostic::warn(
+                "ebcdic-dbcs-unmapped",
+                file,
+                physical,
+                None,
+                "EBCDIC DBCS host data inside SO/SI spans was replaced with U+FFFD".to_string(),
+            ));
         }
         if include_evidence {
             let evidence = evidence_text(raw, format, encoding);
@@ -1350,16 +1616,16 @@ fn normalize_lines(
         let (content, indicator, base_col) = match format {
             SourceFormat::Fixed => {
                 if raw.len() < 7 {
-                    (&[][..], b' ', 8)
+                    (&[][..], ' ', 8)
                 } else {
                     let end = raw.len().min(72);
-                    (&raw[7..end], raw[6], 8)
+                    (&raw[7..end], decode_indicator_byte(raw[6], encoding), 8)
                 }
             }
-            SourceFormat::Free => (raw, b' ', 1),
+            SourceFormat::Free => (raw, ' ', 1),
         };
 
-        if matches!(indicator, b'*' | b'/' | b'D' | b'd') {
+        if matches!(indicator, '*' | '/' | 'D' | 'd') {
             continue;
         }
         let lossy = decode_source_bytes(content, encoding);
@@ -1371,7 +1637,7 @@ fn normalize_lines(
             continue;
         }
 
-        if indicator == b'-' && !lines.is_empty() {
+        if indicator == '-' && !lines.is_empty() {
             let continuation = text.trim_start();
             if let Some(previous) = lines.last_mut() {
                 let mut merged = previous.text.as_ref().to_string();
@@ -1387,10 +1653,10 @@ fn normalize_lines(
             });
         }
     }
-    if bytes.ends_with(b"\n") {
+    if trailing_delimiter {
         physical = physical.saturating_sub(1);
     }
-    (lines, physical, evidence_lines)
+    (lines, physical, evidence_lines, diagnostics)
 }
 
 fn tokenize_line_cached(

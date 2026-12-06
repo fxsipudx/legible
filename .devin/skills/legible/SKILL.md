@@ -42,6 +42,19 @@ Useful selectors:
 
 Add `--format jsonl` when programmatically consuming output. Text format is usually best for direct agent reading. For small programs (roughly under 500 lines) that you can read in one go, reading the source directly is cheaper than querying.
 
+Use `--encoding ENC` when input encoding is known. `auto` handles UTF-8, EUC-JP, Shift-JIS, and obvious EBCDIC CP037; explicit EBCDIC choices are `cp037`, `cp1047`, `cp500`, `cp930`, and `cp939`. Fixed-format EBCDIC columns remain byte columns before transcoding, and CP930/CP939 host DBCS spans are explicit U+FFFD unknowns.
+
+## Corpus indexes
+
+For cross-program questions, build or use a corpus index:
+
+```sh
+target/release/legible --index COBOL_TREE --out-dir INDEX_DIR --copy-path COPYBOOK_DIR --jobs 8
+target/release/legible --index-dir INDEX_DIR --index-query closure:PROGRAM --index-query impact:COPYBOOK
+```
+
+Useful index queries: `summary`, `impact:COPYBOOK`, `closure:PROGRAM`, `callers:TARGET`, `dynamic-calls[:VAR]`, and `uncalled[:PREFIX]`. Repeat `--index-query` in one invocation. `closure` reports in-corpus static reachability, external targets, and dynamic boundaries; `impact` reports direct and nested copybook inclusion. Add `--format jsonl` for programmatic consumption.
+
 ## Interpretation rules
 
 - `file id=N` interns paths. Record fields use those ids.

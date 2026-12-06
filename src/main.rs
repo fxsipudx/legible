@@ -1,4 +1,4 @@
-use legible::{batch, emit, parse, select, source};
+use legible::{batch, emit, index, parse, select, source};
 
 use std::env;
 use std::path::PathBuf;
@@ -7,8 +7,10 @@ use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!("usage:");
-    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--select QUERY]... [--evidence] [--out FILE]");
-    eprintln!("  legible --batch DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--format text|jsonl] [--jobs N]");
+    eprintln!("  legible <program.cbl> [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--format text|jsonl] [--select QUERY]... [--evidence] [--out FILE]");
+    eprintln!("  legible --batch DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--format text|jsonl] [--jobs N]");
+    eprintln!("  legible --index DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N]");
+    eprintln!("  legible --index-dir DIR --index-query QUERY [--index-query QUERY]... [--format text|jsonl] [--out FILE]");
     process::exit(2);
 }
 
@@ -16,11 +18,15 @@ fn main() {
     let mut input: Option<PathBuf> = None;
     let mut copy_paths = Vec::new();
     let mut source_format = "auto".to_string();
+    let mut encoding = "auto".to_string();
     let mut format = "text".to_string();
     let mut selections = Vec::new();
     let mut evidence = false;
     let mut out: Option<PathBuf> = None;
     let mut batch_root: Option<PathBuf> = None;
+    let mut index_root: Option<PathBuf> = None;
+    let mut index_dir: Option<PathBuf> = None;
+    let mut index_queries = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut jobs = std::thread::available_parallelism()
         .map(|count| count.get())
@@ -43,6 +49,13 @@ fn main() {
                     usage();
                 }
                 source_format = args[i].clone();
+            }
+            "--encoding" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                encoding = args[i].clone();
             }
             "--format" => {
                 i += 1;
@@ -74,6 +87,27 @@ fn main() {
                     usage();
                 }
                 batch_root = Some(PathBuf::from(&args[i]));
+            }
+            "--index" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                index_root = Some(PathBuf::from(&args[i]));
+            }
+            "--index-dir" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                index_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--index-query" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                index_queries.push(args[i].clone());
             }
             "--out-dir" => {
                 i += 1;
@@ -116,6 +150,13 @@ fn main() {
         eprintln!("--source-format must be auto, fixed, or free");
         process::exit(2);
     }
+    if source::parse_encoding(&encoding).is_none() {
+        eprintln!(
+            "unknown --encoding value '{encoding}'; supported encodings: {}",
+            source::supported_encodings()
+        );
+        process::exit(2);
+    }
     if !matches!(format.as_str(), "text" | "jsonl") {
         eprintln!("--format must be text or jsonl");
         process::exit(2);
@@ -124,6 +165,86 @@ fn main() {
     if evidence && selections.is_empty() {
         eprintln!("--evidence is only valid together with --select");
         process::exit(2);
+    }
+
+    if index_root.is_some() && batch_root.is_some() {
+        eprintln!("--index cannot be combined with --batch");
+        process::exit(2);
+    }
+    if index_dir.is_some() && (index_root.is_some() || batch_root.is_some()) {
+        eprintln!("--index-dir cannot be combined with --index or --batch");
+        process::exit(2);
+    }
+
+    if let Some(dir) = index_dir {
+        if input.is_some() || !copy_paths.is_empty() || !selections.is_empty() || evidence {
+            eprintln!("--index-dir cannot be combined with an input file, --copy-path, --select, or --evidence");
+            process::exit(2);
+        }
+        if out_dir.is_some() {
+            eprintln!("--out-dir is only valid with --batch or --index");
+            process::exit(2);
+        }
+        if index_queries.is_empty() {
+            eprintln!("--index-dir requires at least one --index-query");
+            process::exit(2);
+        }
+        for query in &index_queries {
+            if let Err(err) = index::validate_index_query(query) {
+                eprintln!("legible: {err}");
+                process::exit(2);
+            }
+        }
+        match index::run_index_queries(&dir, &index_queries, &format) {
+            Ok(rendered) => {
+                if let Some(out) = out {
+                    if let Err(err) = std::fs::write(&out, rendered) {
+                        eprintln!("legible: {}: {err}", out.display());
+                        process::exit(1);
+                    }
+                } else {
+                    print!("{rendered}");
+                }
+                process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("legible: {err}");
+                process::exit(1);
+            }
+        }
+    } else if !index_queries.is_empty() {
+        eprintln!("--index-query requires --index-dir");
+        process::exit(2);
+    }
+
+    if let Some(root) = index_root {
+        if input.is_some() || out.is_some() {
+            eprintln!("--index cannot be combined with an input file or --out");
+            process::exit(2);
+        }
+        if !selections.is_empty() {
+            eprintln!("--select is currently only valid for single-file analysis");
+            process::exit(2);
+        }
+        let Some(out_dir) = out_dir else {
+            eprintln!("--index requires --out-dir");
+            process::exit(2);
+        };
+        let options = index::IndexOptions {
+            root: &root,
+            out_dir: &out_dir,
+            copy_paths: &copy_paths,
+            source_format: &source_format,
+            encoding: &encoding,
+            jobs,
+        };
+        match index::run_index(&options) {
+            Ok((_, errors, _)) => process::exit(if errors == 0 { 0 } else { 1 }),
+            Err(err) => {
+                eprintln!("legible: {err}");
+                process::exit(1);
+            }
+        }
     }
 
     if let Some(root) = batch_root {
@@ -144,6 +265,7 @@ fn main() {
             out_dir: &out_dir,
             copy_paths: &copy_paths,
             source_format: &source_format,
+            encoding: &encoding,
             format: &format,
             jobs,
         };
@@ -157,17 +279,18 @@ fn main() {
     }
 
     if out_dir.is_some() {
-        eprintln!("--out-dir is only valid with --batch");
+        eprintln!("--out-dir is only valid with --batch or --index");
         process::exit(2);
     }
     let Some(input) = input else { usage() };
     let started = Instant::now();
     let expand_started = Instant::now();
     let copy_cache = source::CopyCache::new();
-    let expanded = match source::expand_source_with_options(
+    let expanded = match source::expand_source_with_encoding(
         &input,
         &copy_paths,
         &source_format,
+        &encoding,
         &copy_cache,
         evidence,
     ) {
