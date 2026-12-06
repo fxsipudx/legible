@@ -1538,3 +1538,261 @@ fn exit_paragraph_redefines_value_table_and_condition_abbreviations() {
         "regression driver output differed"
     );
 }
+
+#[test]
+fn figurative_constants_88_thru_qualified_88_and_evaluate_zeros_match_cobc() {
+    let dir = temp_dir("figurative-88-eval");
+    let program = dir.join("FIGTEST.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. FIGTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-HIGH-INIT     PIC X(4) VALUE HIGH-VALUES.
+           88  IS-HIGH      VALUE HIGH-VALUES.
+       01  WS-ZERO-INIT     PIC X(4) VALUE ZEROS.
+       01  WS-STARS-INIT    PIC X(4) VALUE ALL '*'.
+       01  WS-CH            PIC X VALUE 'M'.
+           88  IS-UPPER     VALUE 'A' THRU 'Z'.
+       01  REC-A.
+           05  DUP-FLAG     PIC X VALUE 'N'.
+               88  REC-A-OK VALUE 'Y'.
+       01  REC-B.
+           05  DUP-FLAG     PIC X VALUE 'Y'.
+               88  REC-B-OK VALUE 'Y'.
+       01  WS-ALPHA         PIC X(4) VALUE 'ABCD'.
+       01  WS-BUF           PIC X(4) VALUE SPACES.
+       01  WS-RES           PIC X(8) VALUE SPACES.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF IS-HIGH AND WS-HIGH-INIT = HIGH-VALUES
+               MOVE 'H' TO WS-RES(1:1)
+           END-IF
+           IF WS-ZERO-INIT = ZEROS
+               MOVE 'Z' TO WS-RES(2:1)
+           END-IF
+           IF WS-STARS-INIT = ALL '*'
+               MOVE 'S' TO WS-RES(3:1)
+           END-IF
+           IF IS-UPPER
+               MOVE 'U' TO WS-RES(4:1)
+           END-IF
+           IF REC-B-OK AND NOT REC-A-OK
+               MOVE 'Q' TO WS-RES(5:1)
+           END-IF
+           EVALUATE WS-ALPHA
+               WHEN ZEROS
+                   MOVE 'BAD!' TO WS-BUF
+               WHEN 'ABCD'
+                   MOVE 'E' TO WS-RES(6:1)
+               WHEN OTHER
+                   MOVE 'X' TO WS-RES(6:1)
+           END-EVALUATE
+           MOVE HIGH-VALUES TO WS-BUF
+           IF WS-BUF = HIGH-VALUES
+               MOVE 'M' TO WS-RES(7:1)
+           END-IF
+           MOVE ALL 'K' TO WS-BUF
+           IF WS-BUF = 'KKKK'
+               MOVE 'K' TO WS-RES(8:1)
+           END-IF
+           DISPLAY "RES=" WS-RES "|" WS-ZERO-INIT "|" WS-STARS-INIT
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate FIGTEST failed");
+    let verified = verify_java(&out_dir, 10, false);
+    assert_success(&verified, "verify FIGTEST failed");
+
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, "RES=HZSUQEMK|0000|****\n");
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("figtest-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile FIGTEST failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native FIGTEST failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), stage_text);
+    }
+}
+
+#[test]
+fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_bypass() {
+    let dir = temp_dir("audit-regressions");
+
+    let zero_runs = run({
+        let mut command = Command::new(legible_bin());
+        command.args(["verify-java", "--dir", dir.to_str().unwrap(), "--runs", "0"]);
+        command
+    });
+    assert_eq!(zero_runs.status.code(), Some(2));
+
+    let help_out = run({
+        let mut command = Command::new(legible_bin());
+        command.args(["translate", "--help"]);
+        command
+    });
+    assert_eq!(help_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&help_out.stderr).contains("usage:"));
+
+    let copy_dir = dir.join("copy");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::write(
+        copy_dir.join("REPLACING-REC.cpy"),
+        "       01  :TAG:-ITEM PIC X(4) VALUE 'OKAY'.\n",
+    )
+    .unwrap();
+    let unicode_prog = dir.join("UNICOPY.cbl");
+    fs::write(
+        &unicode_prog,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. UNICOPY.\n",
+            "      * Ümlaut ß ﬁ comment\n",
+            "       DATA DIVISION.\n",
+            "       WORKING-STORAGE SECTION.\n",
+            "       COPY REPLACING-REC REPLACING ==:TAG:== BY ==WS==.\n",
+            "       01  WS-NOTE PIC X(6) VALUE 'ßﬁ'.\n",
+            "       01  WS-ODO.\n",
+            "           05  WS-LEN PIC 9(2) VALUE 03.\n",
+            "           05  WS-ARR PIC X OCCURS 0 TO 10 TIMES\n",
+            "               DEPENDING ON WS-LEN.\n",
+            "       PROCEDURE DIVISION.\n",
+            "           GOBACK.\n",
+        ),
+    )
+    .unwrap();
+
+    let bad_pkg = run({
+        let mut command = Command::new(legible_bin());
+        command
+            .arg("translate")
+            .arg(&unicode_prog)
+            .arg("--to")
+            .arg("java")
+            .arg("--package")
+            .arg("123-bad")
+            .arg("--out-dir")
+            .arg(dir.join("badpkg"));
+        command
+    });
+    assert_eq!(bad_pkg.status.code(), Some(2));
+
+    let bb_out = dir.join("bb");
+    let bb_res = run({
+        let mut command = Command::new(legible_bin());
+        command
+            .arg("translate")
+            .arg(&unicode_prog)
+            .arg("--to")
+            .arg("java")
+            .arg("--copy-path")
+            .arg(&copy_dir)
+            .arg("--black-box")
+            .arg("--out-dir")
+            .arg(&bb_out)
+            .arg("--javac")
+            .arg(java_tool("javac"))
+            .arg("--jar")
+            .arg(java_tool("jar"));
+        command
+    });
+    assert_success(&bb_res, "black-box translate UNICOPY failed");
+    let layout_txt = fs::read_to_string(bb_out.join("layout.txt")).unwrap();
+    assert!(layout_txt.contains("WS-ITEM"), "{layout_txt}");
+    assert!(
+        layout_txt.contains("OCCURS 0..10 DEPENDING-ON WS-LEN stride=1"),
+        "{layout_txt}"
+    );
+
+    fs::write(
+        bb_out.join("CandidateProgram.java"),
+        r#"public class CandidateProgram implements ProgramContract {
+  @Override public void execute(ProgramContext ctx) { Helper.run(ctx); }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        bb_out.join("Helper.java"),
+        r#"class Helper {
+  static void run(ProgramContract.ProgramContext ctx) { new \u0053tage0Program().execute(ctx); }
+}
+"#,
+    )
+    .unwrap();
+    let bypass = verify_java(&bb_out, 5, true);
+    assert!(
+        !bypass.status.success(),
+        "helper unicode delegation must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&bypass.stderr).contains("references Stage0Program"),
+        "expected standalone rejection: {}",
+        String::from_utf8_lossy(&bypass.stderr)
+    );
+
+    let batch_src = dir.join("batch-src");
+    fs::create_dir_all(batch_src.join("a")).unwrap();
+    fs::create_dir_all(batch_src.join("b")).unwrap();
+    let dup_cobol = concat!(
+        "       IDENTIFICATION DIVISION.\n",
+        "       PROGRAM-ID. DUPID.\n",
+        "       PROCEDURE DIVISION.\n",
+        "           GOBACK.\n",
+    );
+    fs::write(batch_src.join("a/one.cbl"), dup_cobol).unwrap();
+    fs::write(batch_src.join("b/two.cbl"), dup_cobol).unwrap();
+    let batch_out = dir.join("batch-out");
+    let batch_res = run({
+        let mut command = Command::new(legible_bin());
+        command
+            .arg("translate")
+            .arg("--batch")
+            .arg(&batch_src)
+            .arg("--to")
+            .arg("java")
+            .arg("--black-box")
+            .arg("--jobs")
+            .arg("2")
+            .arg("--out-dir")
+            .arg(&batch_out)
+            .arg("--javac")
+            .arg(java_tool("javac"))
+            .arg("--jar")
+            .arg(java_tool("jar"));
+        command
+    });
+    assert_success(
+        &batch_res,
+        "batch translate with duplicate PROGRAM-ID failed",
+    );
+    let entries = fs::read_dir(&batch_out).unwrap().count();
+    assert_eq!(entries, 2, "expected 2 distinct output directories");
+}

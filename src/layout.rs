@@ -10,17 +10,6 @@ pub enum PicCategory {
     Alphabetic,
 }
 
-impl PicCategory {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PicCategory::Alphanumeric => "alphanumeric",
-            PicCategory::Numeric => "numeric",
-            PicCategory::NumericEdited => "numeric-edited",
-            PicCategory::Alphabetic => "alphabetic",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct PicSpec {
     pub raw: String,
@@ -74,13 +63,6 @@ impl Usage {
             Usage::Pointer => "POINTER",
             Usage::Index => "INDEX",
         }
-    }
-
-    pub fn is_binary(self) -> bool {
-        matches!(
-            self,
-            Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index
-        )
     }
 }
 
@@ -141,7 +123,7 @@ impl LiteralValue {
         match self {
             LiteralValue::Spaces => " ".to_string(),
             LiteralValue::Zeros => "0".to_string(),
-            LiteralValue::HighValues => "\u{ffff}".to_string(),
+            LiteralValue::HighValues => "\u{00ff}".to_string(),
             LiteralValue::LowValues => "\0".to_string(),
             LiteralValue::Quotes => "\"".to_string(),
             LiteralValue::String(value) | LiteralValue::Number(value) => value.clone(),
@@ -150,22 +132,15 @@ impl LiteralValue {
         }
     }
 
-    pub fn manifest_json(&self) -> String {
-        let (kind, value) = match self {
-            LiteralValue::Spaces => ("spaces", String::new()),
-            LiteralValue::Zeros => ("zeros", String::new()),
-            LiteralValue::HighValues => ("high-values", String::new()),
-            LiteralValue::LowValues => ("low-values", String::new()),
-            LiteralValue::Quotes => ("quotes", String::new()),
-            LiteralValue::String(value) => ("string", value.clone()),
-            LiteralValue::Number(value) => ("number", value.clone()),
-            LiteralValue::Hex(bytes) => ("hex", hex_encode(bytes)),
-            LiteralValue::All(value) => ("all", value.java_string()),
-        };
-        format!(
-            "{{\"kind\":\"{}\",\"value\":\"{}\"}}",
-            kind,
-            LiteralValue::json_escape(&value)
+    pub fn is_figurative_or_all(&self) -> bool {
+        matches!(
+            self,
+            LiteralValue::Spaces
+                | LiteralValue::Zeros
+                | LiteralValue::HighValues
+                | LiteralValue::LowValues
+                | LiteralValue::Quotes
+                | LiteralValue::All(_)
         )
     }
 }
@@ -181,8 +156,6 @@ pub struct Condition88 {
     pub name: String,
     pub item_index: usize,
     pub values: Vec<ConditionValue>,
-    pub file: String,
-    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -210,18 +183,9 @@ pub struct LayoutItem {
     pub conditions: Vec<usize>,
     pub is_filler: bool,
     pub file: String,
-    pub line: usize,
 }
 
 impl LayoutItem {
-    pub fn is_elementary(&self) -> bool {
-        self.children.is_empty() && self.pic.is_some()
-    }
-
-    pub fn category(&self) -> Option<PicCategory> {
-        self.pic.as_ref().map(|pic| pic.category)
-    }
-
     pub fn qualified_name(&self, layout: &Layout) -> String {
         let mut parts = vec![self.name.as_str()];
         let mut parent = self.parent;
@@ -258,21 +222,11 @@ pub struct Layout {
     pub files: Vec<FileLayout>,
     pub conditions: Vec<Condition88>,
     pub unresolved_copies: Vec<String>,
-    pub diagnostics: Vec<String>,
     by_name: HashMap<String, Vec<usize>>,
     condition_by_name: HashMap<String, usize>,
 }
 
 impl Layout {
-    pub fn resolve(&self, name: &str) -> Option<usize> {
-        let indexes = self.by_name.get(&canonical_name(name))?;
-        if indexes.len() == 1 {
-            indexes.first().copied()
-        } else {
-            None
-        }
-    }
-
     pub fn resolve_lenient(&self, name: &str) -> Option<usize> {
         self.by_name
             .get(&canonical_name(name))
@@ -392,14 +346,6 @@ pub fn canonical_name(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_uppercase()
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if text.is_empty() || text.len() % 2 != 0 || !text.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
@@ -431,7 +377,6 @@ pub fn parse_layout(expanded: &ExpandedSource) -> Layout {
         end: proc_pos,
         items: Vec::new(),
         conditions: Vec::new(),
-        diagnostics: Vec::new(),
         section: SectionKind::Unknown,
         current_file: None,
         level_stack: Vec::new(),
@@ -458,7 +403,6 @@ pub fn parse_layout(expanded: &ExpandedSource) -> Layout {
             .filter(|copy| copy.status != "resolved" && copy.status != "resolved-template")
             .map(|copy| copy.name.clone())
             .collect(),
-        diagnostics: parser.diagnostics,
         by_name: HashMap::new(),
         condition_by_name: HashMap::new(),
     };
@@ -589,7 +533,6 @@ fn add_implicit_host_items(layout: &mut Layout) {
             conditions: Vec::new(),
             is_filler: false,
             file: "<implicit-cics-db2>".into(),
-            line: 0,
         });
     }
 
@@ -827,7 +770,6 @@ struct LayoutParser<'a> {
     end: usize,
     items: Vec<LayoutItem>,
     conditions: Vec<Condition88>,
-    diagnostics: Vec<String>,
     section: SectionKind,
     current_file: Option<String>,
     level_stack: Vec<(u8, usize)>,
@@ -928,7 +870,6 @@ impl<'a> LayoutParser<'a> {
             .get(&name_token.file)
             .map(|value| value.to_string())
             .unwrap_or_default();
-        let line = name_token.line as usize;
 
         while self
             .level_stack
@@ -965,8 +906,6 @@ impl<'a> LayoutParser<'a> {
                 name: name.clone(),
                 item_index,
                 values: parsed.condition_values,
-                file,
-                line,
             });
             self.items[item_index].conditions.push(condition_index);
             return end;
@@ -1001,7 +940,6 @@ impl<'a> LayoutParser<'a> {
             conditions: Vec::new(),
             is_filler,
             file,
-            line,
         });
         if let Some(parent) = parent {
             self.items[parent].children.push(id);

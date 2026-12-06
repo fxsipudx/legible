@@ -267,33 +267,7 @@ pub fn expand_source(
     format_arg: &str,
 ) -> io::Result<ExpandedSource> {
     let cache = CopyCache::new();
-    expand_source_with_options(input, extra_copy_paths, format_arg, &cache, true)
-}
-
-pub fn expand_source_with_cache(
-    input: &Path,
-    extra_copy_paths: &[PathBuf],
-    format_arg: &str,
-    copy_cache: &CopyCache,
-) -> io::Result<ExpandedSource> {
-    expand_source_with_options(input, extra_copy_paths, format_arg, copy_cache, true)
-}
-
-pub fn expand_source_with_options(
-    input: &Path,
-    extra_copy_paths: &[PathBuf],
-    format_arg: &str,
-    copy_cache: &CopyCache,
-    include_evidence: bool,
-) -> io::Result<ExpandedSource> {
-    expand_source_with_encoding(
-        input,
-        extra_copy_paths,
-        format_arg,
-        "auto",
-        copy_cache,
-        include_evidence,
-    )
+    expand_source_with_encoding(input, extra_copy_paths, format_arg, "auto", &cache, true)
 }
 
 pub fn expand_source_with_encoding(
@@ -973,9 +947,24 @@ fn simple_words(input: &str) -> Vec<String> {
     out
 }
 
+fn find_keyword_after_whitespace(statement: &str, keyword: &str) -> Option<usize> {
+    let bytes = statement.as_bytes();
+    let kw = keyword.as_bytes();
+    if bytes.len() < kw.len() {
+        return None;
+    }
+    for pos in 0..=bytes.len() - kw.len() {
+        let prev_ok = pos > 0 && bytes[pos - 1].is_ascii_whitespace();
+        let next_ok = pos + kw.len() == bytes.len() || bytes[pos + kw.len()].is_ascii_whitespace();
+        if prev_ok && next_ok && bytes[pos..pos + kw.len()].eq_ignore_ascii_case(kw) {
+            return Some(pos);
+        }
+    }
+    None
+}
+
 fn parse_replacements(statement: &str) -> Vec<CopyReplacement> {
-    let upper = statement.to_uppercase();
-    let Some(pos) = upper.find("REPLACING") else {
+    let Some(pos) = find_keyword_after_whitespace(statement, "REPLACING") else {
         return Vec::new();
     };
     let text = &statement[pos + "REPLACING".len()..];
@@ -1007,7 +996,14 @@ fn parse_delimited_pairs(text: &str, delim: &str) -> Vec<(String, String)> {
         let mut after_old = &after_a[b + delim.len()..];
         let ws_len = after_old.len() - after_old.trim_start().len();
         after_old = &after_old[ws_len..];
-        if !after_old.to_uppercase().starts_with("BY") {
+        let by_ok = after_old
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("BY"))
+            && after_old
+                .as_bytes()
+                .get(2)
+                .is_none_or(|b| b.is_ascii_whitespace() || after_old[2..].starts_with(delim));
+        if !by_ok {
             break;
         }
         after_old = &after_old[2..];
@@ -1528,11 +1524,6 @@ fn logical_records<'a>(bytes: &'a [u8], encoding: SourceEncoding) -> (Vec<&'a [u
     (vec![bytes], false)
 }
 
-#[allow(dead_code)]
-fn detect_format(bytes: &[u8]) -> SourceFormat {
-    detect_format_with_encoding(bytes, detect_encoding(bytes))
-}
-
 fn detect_format_with_encoding(bytes: &[u8], encoding: SourceEncoding) -> SourceFormat {
     let mut fixed_votes = 0usize;
     let mut free_votes = 0usize;
@@ -1752,16 +1743,6 @@ fn tokenize_line_into(
             });
         },
     );
-}
-
-pub fn tokenize(lines: &[SourceLine]) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut interner = TokenInterner::default();
-    for line in lines {
-        let file_id = intern_file_id(&line.file);
-        tokenize_line_into(line, file_id, &mut tokens, &mut interner);
-    }
-    tokens
 }
 
 fn coalesce_numeric_literals(tokens: &[Token]) -> Vec<Token> {

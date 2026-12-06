@@ -16,9 +16,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::Instant;
+
+static ORACLE_BUILD_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub struct TranslateOptions<'a> {
     pub input: &'a Path,
@@ -54,6 +56,11 @@ pub struct TranslateResult {
 }
 
 pub fn translate_one(options: &TranslateOptions<'_>) -> Result<TranslateResult, String> {
+    if let Some(package) = options.package {
+        if !valid_package_name(package) {
+            return Err(format!("invalid Java package name '{package}'"));
+        }
+    }
     let started = Instant::now();
     let copy_cache = source::CopyCache::new();
     let expanded = source::expand_source_with_encoding(
@@ -118,7 +125,11 @@ fn write_black_box_project(
     project: &JavaProject,
 ) -> Result<usize, String> {
     let out_dir = options.out_dir;
-    let build_dir = out_dir.join(".oracle_build");
+    let build_dir = out_dir.join(format!(
+        ".oracle_build_{}_{}",
+        std::process::id(),
+        ORACLE_BUILD_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     if build_dir.exists() {
         fs::remove_dir_all(&build_dir).map_err(|err| format!("{}: {err}", build_dir.display()))?;
     }
@@ -288,16 +299,21 @@ fn resolve_java_tool(explicit: Option<&Path>, name: &str) -> PathBuf {
         .unwrap_or_else(|| discover_java_tool(name))
 }
 
-fn discover_java_tool(name: &str) -> PathBuf {
+pub fn discover_java_tool(name: &str) -> PathBuf {
+    let bin_name = if cfg!(windows) && !name.ends_with(".exe") {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(name);
+            let candidate = dir.join(&bin_name);
             if candidate.is_file() {
                 return candidate;
             }
         }
     }
-    PathBuf::from(format!("/opt/homebrew/opt/openjdk/bin/{name}"))
+    PathBuf::from(format!("/opt/homebrew/opt/openjdk/bin/{bin_name}"))
 }
 
 fn truncate_text(value: &str, max_chars: usize) -> String {
@@ -347,6 +363,7 @@ pub fn run_translate_batch(
 
     let workers = options.jobs.min(files.len()).max(1);
     let copy_cache = source::CopyCache::new();
+    let used_dirs = Mutex::new(BTreeSet::<String>::new());
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel::<BatchResult>();
     let mut results = Vec::new();
@@ -356,12 +373,13 @@ pub fn run_translate_batch(
             let files = &files;
             let next = &next;
             let copy_cache = &copy_cache;
+            let used_dirs = &used_dirs;
             scope.spawn(move || loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 if index >= files.len() {
                     break;
                 }
-                let result = translate_batch_one(&files[index], options, copy_cache);
+                let result = translate_batch_one(&files[index], options, copy_cache, used_dirs);
                 let _ = tx.send(result);
             });
         }
@@ -399,6 +417,7 @@ fn translate_batch_one(
     path: &Path,
     options: &BatchTranslateOptions<'_>,
     copy_cache: &source::CopyCache,
+    used_dirs: &Mutex<BTreeSet<String>>,
 ) -> BatchResult {
     let started = Instant::now();
     let relative = path
@@ -426,7 +445,22 @@ fn translate_batch_one(
         Err(err) => return fail(err.to_string()),
     };
     let structural = parse::analyze(expanded.clone(), path.to_path_buf());
-    let program_dir = sanitize_file_component(&structural.program_id);
+    let base_dir = sanitize_file_component(&structural.program_id);
+    let program_dir = {
+        let mut guard = used_dirs.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.insert(base_dir.clone()) {
+            base_dir
+        } else {
+            let rel_tag = sanitize_file_component(&relative);
+            let mut candidate = format!("{base_dir}__{rel_tag}");
+            let mut suffix = 2usize;
+            while !guard.insert(candidate.clone()) {
+                candidate = format!("{base_dir}__{rel_tag}_{suffix}");
+                suffix += 1;
+            }
+            candidate
+        }
+    };
     let out_dir = options.out_dir.join(program_dir);
     let translate_options = TranslateOptions {
         input: path,
@@ -1233,32 +1267,29 @@ impl JavaProject {
             &gen.branch_literals,
             options.package,
         );
-        let manifest = emit_manifest(
-            expanded,
-            structural,
-            layout,
-            &gen.linkage_params,
-            &unhandled,
-            &gen.branch_literals,
-            translate_started.elapsed().as_micros(),
-        );
-        let layout_txt = emit_layout_txt(expanded, structural, layout, &gen.linkage_params);
+        let layout_txt = if options.black_box {
+            emit_layout_txt(expanded, structural, layout, &gen.linkage_params)
+        } else {
+            String::new()
+        };
         let mut files: Vec<(&'static str, String)> = vec![
             ("CobolRuntime.java", runtime),
             ("ProgramContract.java", contract),
             ("Stage0Program.java", stage0),
             ("CandidateProgram.java", candidate),
             ("EquivalenceHarness.java", harness),
-            ("manifest.json", manifest),
         ];
-        if let Some(package) = options.package {
-            if !valid_package_name(package) {
-                // Keep output deterministic and compilable even for a bad CLI value; main
-                // validates this normally, but batch construction bypasses that layer.
-                for (_, contents) in &mut files {
-                    *contents = contents.replace("package invalid;", "");
-                }
-            }
+        if !options.black_box {
+            let manifest = emit_manifest(
+                expanded,
+                structural,
+                layout,
+                &gen.linkage_params,
+                &unhandled,
+                &gen.branch_literals,
+                translate_started.elapsed().as_micros(),
+            );
+            files.push(("manifest.json", manifest));
         }
         Self {
             files,
@@ -1417,7 +1448,7 @@ fn parse_procedure_using(tokens: &[Token]) -> Vec<String> {
     out
 }
 
-fn valid_package_name(package: &str) -> bool {
+pub fn valid_package_name(package: &str) -> bool {
     !package.is_empty()
         && package.split('.').all(|part| {
             let mut chars = part.chars();
@@ -2384,6 +2415,54 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn operands_compare_numeric(&self, left: &[Token], right: &[Token]) -> bool {
+        (self.operand_tokens_numeric(left) && self.operand_tokens_numeric(right))
+            || (self.operand_tokens_numeric(left)
+                && right
+                    .first()
+                    .is_some_and(|token| token.kind == TokenKind::Number))
+            || (self.operand_tokens_numeric(right)
+                && left
+                    .first()
+                    .is_some_and(|token| token.kind == TokenKind::Number))
+    }
+
+    fn tokens_are_figurative_or_all(&self, tokens: &[Token]) -> bool {
+        tokens.first().is_some_and(|token| {
+            token.kind == TokenKind::Word
+                && matches!(
+                    token.text.as_str(),
+                    "SPACE"
+                        | "SPACES"
+                        | "ZERO"
+                        | "ZEROS"
+                        | "ZEROES"
+                        | "HIGH-VALUE"
+                        | "HIGH-VALUES"
+                        | "LOW-VALUE"
+                        | "LOW-VALUES"
+                        | "QUOTE"
+                        | "QUOTES"
+                        | "ALL"
+                )
+        })
+    }
+
+    fn alpha_compare_expr(&mut self, left: &[Token], right: &[Token]) -> String {
+        let left_fig = self.tokens_are_figurative_or_all(left);
+        let right_fig = self.tokens_are_figurative_or_all(right);
+        let left_value = self.string_expr(left);
+        let right_value = self.string_expr(right);
+        if left_fig || right_fig {
+            format!(
+                "CobolRuntime.compareAlphaWithFigurative({}, {}, {}, {})",
+                left_value, left_fig, right_value, right_fig
+            )
+        } else {
+            format!("CobolRuntime.compareAlpha({}, {})", left_value, right_value)
+        }
+    }
+
     fn condition_expr(&mut self, tokens: &[Token]) -> String {
         let tokens = trim_tokens(tokens);
         if tokens.is_empty() {
@@ -2620,15 +2699,7 @@ impl<'a> Gen<'a> {
         }
         let left = trim_tokens(&tokens[..left_end]);
         let right = trim_tokens(&tokens[op_index + op_len..]);
-        let numeric = self.operand_tokens_numeric(left) && self.operand_tokens_numeric(right)
-            || (self.operand_tokens_numeric(left)
-                && right
-                    .first()
-                    .is_some_and(|token| token.kind == TokenKind::Number))
-            || (self.operand_tokens_numeric(right)
-                && left
-                    .first()
-                    .is_some_and(|token| token.kind == TokenKind::Number));
+        let numeric = self.operands_compare_numeric(left, right);
         let comparison = if let Some(hex_comparison) = self.hex_comparison(left, right) {
             hex_comparison
         } else if numeric {
@@ -2636,9 +2707,7 @@ impl<'a> Gen<'a> {
             let right_value = self.numeric_expr(right);
             format!("({}).compareTo({})", left_value, right_value)
         } else {
-            let left_value = self.string_expr(left);
-            let right_value = self.string_expr(right);
-            format!("CobolRuntime.compareAlpha({}, {})", left_value, right_value)
+            self.alpha_compare_expr(left, right)
         };
         let base = match op.as_str() {
             "=" => format!("({}) == 0", comparison),
@@ -2659,13 +2728,7 @@ impl<'a> Gen<'a> {
     fn condition88_expr(&mut self, condition_index: usize) -> String {
         let condition = &self.layout.conditions[condition_index];
         let item_index = condition.item_index;
-        let item = &self.layout.items[item_index];
-        let reference = DataRef {
-            name: item.name.clone(),
-            qualifiers: Vec::new(),
-            subscripts: Vec::new(),
-            refmod: None,
-        };
+        let reference = reference_for_item(self.layout, item_index);
         let Some(access) = self.resolve_access(&reference) else {
             return "false".into();
         };
@@ -2718,16 +2781,26 @@ impl<'a> Gen<'a> {
                 }
             } else {
                 let actual = self.string_read(&access);
+                let low_expr = if value.low.is_figurative_or_all() {
+                    format!("CobolRuntime.repeatAlpha({}, {})", low, access.len)
+                } else {
+                    low
+                };
                 if let Some(high) = &value.high {
-                    let high_value = java_string(&literal_java_value(high));
+                    let high_lit = literal_java_value(high);
+                    let high_expr = if high.is_figurative_or_all() {
+                        format!("CobolRuntime.repeatAlpha({}, {})", high_lit, access.len)
+                    } else {
+                        high_lit
+                    };
                     parts.push(format!(
                         "(CobolRuntime.compareAlphaRange({0}, {1}, {2}) >= 0 && CobolRuntime.compareAlphaRange({0}, {3}, {2}) <= 0)",
-                        actual, low, access.len, high_value
+                        actual, low_expr, access.len, high_expr
                     ));
                 } else {
                     parts.push(format!(
                         "CobolRuntime.compareAlphaRange({}, {}, {}) == 0",
-                        actual, low, access.len
+                        actual, low_expr, access.len
                     ));
                 }
             }
@@ -3487,18 +3560,19 @@ fn initialization_value_statement(
         );
         gen.write_numeric_stmt(access, &decimal, false)
     } else {
-        let text = match value {
-            LiteralValue::Spaces => " ".to_string(),
-            LiteralValue::Zeros => "0".to_string(),
-            LiteralValue::HighValues => "\u{00ff}".to_string(),
-            LiteralValue::LowValues => "\0".to_string(),
-            LiteralValue::Quotes => "\"".to_string(),
-            LiteralValue::String(value) | LiteralValue::Number(value) => value.clone(),
-            LiteralValue::Hex(bytes) => bytes.iter().map(|byte| *byte as char).collect(),
-            LiteralValue::All(inner) => inner.java_string(),
-        };
+        let text = value.java_string();
         let _ = item;
-        gen.write_string_stmt(access, &java_string(&text))
+        if value.is_figurative_or_all() {
+            format!(
+                "CobolRuntime.writeRepeatedAlpha({}, {}, {}, {});",
+                access.mem,
+                access.offset,
+                access.len,
+                java_string(&text)
+            )
+        } else {
+            gen.write_string_stmt(access, &java_string(&text))
+        }
     }
 }
 
@@ -3613,25 +3687,12 @@ impl<'a> Gen<'a> {
                 java_string(&hex)
             );
         }
-        if source_tokens.first().is_some_and(|token| {
-            matches!(
-                token.text.as_str(),
-                "SPACE"
-                    | "SPACES"
-                    | "ZERO"
-                    | "ZEROS"
-                    | "ZEROES"
-                    | "HIGH-VALUE"
-                    | "HIGH-VALUES"
-                    | "LOW-VALUE"
-                    | "LOW-VALUES"
-                    | "QUOTE"
-                    | "QUOTES"
-                    | "ALL"
-            )
-        }) {
+        if self.tokens_are_figurative_or_all(source_tokens) {
             let value = self.string_expr(source_tokens);
-            return self.write_string_stmt(target, &value);
+            return format!(
+                "CobolRuntime.writeRepeatedAlpha({}, {}, {}, {});",
+                target.mem, target.offset, target.len, value
+            );
         }
         if item.pic.is_none() {
             let mut cursor = RefCursor::new(source_tokens);
@@ -4266,28 +4327,19 @@ impl<'a> Gen<'a> {
                         subject_value, low, high
                     ));
                 } else {
-                    let subject_value = self.string_expr(subject);
-                    let low = self.string_expr(low_tokens);
-                    let high = self.string_expr(high_tokens);
-                    parts.push(format!(
-                        "(CobolRuntime.compareAlpha({0}, {1}) >= 0 && CobolRuntime.compareAlpha({0}, {2}) <= 0)",
-                        subject_value, low, high
-                    ));
+                    let low_cmp = self.alpha_compare_expr(subject, low_tokens);
+                    let high_cmp = self.alpha_compare_expr(subject, high_tokens);
+                    parts.push(format!("(({low_cmp}) >= 0 && ({high_cmp}) <= 0)"));
                 }
                 continue;
             }
-            let numeric = self.operand_tokens_numeric(subject) || self.operand_tokens_numeric(when);
+            let numeric = self.operands_compare_numeric(subject, when);
             if numeric {
                 let left = self.numeric_expr(subject);
                 let right = self.numeric_expr(when);
                 parts.push(format!("({}).compareTo({}) == 0", left, right));
             } else {
-                let left = self.string_expr(subject);
-                let right = self.string_expr(when);
-                parts.push(format!(
-                    "CobolRuntime.compareAlpha({}, {}) == 0",
-                    left, right
-                ));
+                parts.push(format!("({}) == 0", self.alpha_compare_expr(subject, when)));
             }
         }
         if parts.is_empty() {
@@ -5499,6 +5551,36 @@ public final class CobolRuntime {
     }
   }
 
+  public static void writeRepeatedAlpha(byte[] memory, int off, int len, String pattern) {
+    if (memory == null) return;
+    int start = clampOffset(memory, off);
+    int writable = clampLen(memory, start, len);
+    byte[] bytes = (pattern == null || pattern.isEmpty() ? " " : pattern).getBytes(StandardCharsets.ISO_8859_1);
+    for (int i = 0; i < writable; i++) {
+      memory[start + i] = bytes[i % bytes.length];
+    }
+  }
+
+  public static String repeatAlpha(String pattern, int len) {
+    int targetLen = Math.max(0, len);
+    if (targetLen == 0) return "";
+    String pat = (pattern == null || pattern.isEmpty()) ? " " : pattern;
+    StringBuilder out = new StringBuilder(targetLen);
+    for (int i = 0; i < targetLen; i++) {
+      out.append(pat.charAt(i % pat.length()));
+    }
+    return out.toString();
+  }
+
+  public static int compareAlphaWithFigurative(String left, boolean leftFig, String right, boolean rightFig) {
+    if (left == null) left = "";
+    if (right == null) right = "";
+    int width = Math.max(left.length(), right.length());
+    if (leftFig && width > 0) left = repeatAlpha(left, width);
+    if (rightFig && width > 0) right = repeatAlpha(right, width);
+    return compareAlpha(left, right);
+  }
+
   public static byte[] bytesFromHex(String hex) {
     if (hex == null) return new byte[0];
     byte[] out = new byte[hex.length() / 2];
@@ -6553,13 +6635,12 @@ fn codec_methods(layout: &Layout, linkage_params: &[LinkageParam]) -> String {
             )
         };
         let offset = item.byte_offset;
-        if item.pic.is_some()
-            && matches!(
-                item.pic.as_ref().map(|pic| pic.category),
-                Some(PicCategory::Numeric | PicCategory::NumericEdited)
+        if let Some(pic) = item.pic.as_ref().filter(|pic| {
+            matches!(
+                pic.category,
+                PicCategory::Numeric | PicCategory::NumericEdited
             )
-        {
-            let pic = item.pic.as_ref().unwrap();
+        }) {
             let read = match item.effective_usage {
                 Usage::Comp3 => format!(
                     "CobolRuntime.readComp3(mem, {}, {}, {}, {}, {})",
@@ -7269,8 +7350,16 @@ fn emit_layout_txt(
         if item.pic.is_some() && (item.usage.is_some() || item.effective_usage != Usage::Display) {
             let _ = write!(out, " USAGE {}", item.effective_usage.as_str());
         }
-        if item.occurs > 1 {
-            let _ = write!(out, " OCCURS {} stride={}", item.occurs, item.stride);
+        if item.occurs > 1 || item.depending_on.is_some() {
+            if let Some(min_occurs) = item.min_occurs {
+                let _ = write!(out, " OCCURS {}..{}", min_occurs, item.occurs);
+            } else {
+                let _ = write!(out, " OCCURS {}", item.occurs);
+            }
+            if let Some(depending_on) = &item.depending_on {
+                let _ = write!(out, " DEPENDING-ON {}", layout_atom(depending_on));
+            }
+            let _ = write!(out, " stride={}", item.stride);
         }
         if let Some(redefines) = &item.redefines {
             let _ = write!(out, " REDEFINES {}", layout_atom(redefines));

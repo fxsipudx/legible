@@ -447,6 +447,7 @@ fn run_translate_cli(args: &[String]) -> ! {
                     process::exit(2);
                 }
             }
+            "--help" | "-h" => usage(),
             flag if flag.starts_with('-') => {
                 eprintln!("unknown translate option: {flag}");
                 process::exit(2);
@@ -470,8 +471,17 @@ fn run_translate_cli(args: &[String]) -> ! {
         process::exit(2);
     }
     if source::parse_encoding(&encoding).is_none() {
-        eprintln!("unknown --encoding value '{encoding}'");
+        eprintln!(
+            "unknown --encoding value '{encoding}'; supported encodings: {}",
+            source::supported_encodings()
+        );
         process::exit(2);
+    }
+    if let Some(pkg) = &package {
+        if !javagen::valid_package_name(pkg) {
+            eprintln!("invalid --package value '{pkg}'");
+            process::exit(2);
+        }
     }
     let Some(out_dir) = out_dir else {
         eprintln!("translate requires --out-dir");
@@ -566,6 +576,10 @@ fn run_verify_java_cli(args: &[String]) -> ! {
                     eprintln!("--runs must be a positive integer");
                     process::exit(2);
                 });
+                if runs == 0 {
+                    eprintln!("--runs must be a positive integer");
+                    process::exit(2);
+                }
             }
             "--seed" => {
                 i += 1;
@@ -594,6 +608,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
                 }
                 java = Some(PathBuf::from(&args[i]));
             }
+            "--help" | "-h" => usage(),
             flag => {
                 eprintln!("unknown verify-java option: {flag}");
                 process::exit(2);
@@ -606,23 +621,6 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         process::exit(2);
     };
     let dir = dir.canonicalize().unwrap_or(dir);
-    if standalone {
-        let candidate_path = dir.join("CandidateProgram.java");
-        let candidate = match std::fs::read_to_string(&candidate_path) {
-            Ok(candidate) => candidate,
-            Err(err) => {
-                eprintln!("verify-java: {}: {err}", candidate_path.display());
-                process::exit(1);
-            }
-        };
-        let stripped = strip_java_comments_and_strings(&candidate);
-        if stripped.contains("Stage0Program") {
-            eprintln!(
-                "verify-java status=error standalone-candidate references Stage0Program; trivial delegation is forbidden"
-            );
-            process::exit(1);
-        }
-    }
     let mut sources = Vec::new();
     match std::fs::read_dir(&dir) {
         Ok(entries) => {
@@ -646,8 +644,45 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         eprintln!("verify-java: no .java sources in {}", dir.display());
         process::exit(1);
     }
-    let javac = javac.unwrap_or_else(|| discover_tool("javac"));
-    let java = java.unwrap_or_else(|| discover_tool("java"));
+    if standalone {
+        let candidate_path = dir.join("CandidateProgram.java");
+        if !candidate_path.is_file() {
+            eprintln!("verify-java: {}: file not found", candidate_path.display());
+            process::exit(1);
+        }
+        for source_path in &sources {
+            let file_name = source_path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default();
+            if matches!(
+                file_name.as_ref(),
+                "Stage0Program.java"
+                    | "EquivalenceHarness.java"
+                    | "CobolRuntime.java"
+                    | "ProgramContract.java"
+            ) {
+                continue;
+            }
+            let candidate = match std::fs::read_to_string(source_path) {
+                Ok(candidate) => candidate,
+                Err(err) => {
+                    eprintln!("verify-java: {}: {err}", source_path.display());
+                    process::exit(1);
+                }
+            };
+            let decoded = decode_java_unicode_escapes(&candidate);
+            let stripped = strip_java_comments_and_strings(&decoded);
+            if stripped.contains("Stage0Program") {
+                eprintln!(
+                    "verify-java status=error standalone-candidate references Stage0Program; trivial delegation is forbidden"
+                );
+                process::exit(1);
+            }
+        }
+    }
+    let javac = javac.unwrap_or_else(|| javagen::discover_java_tool("javac"));
+    let java = java.unwrap_or_else(|| javagen::discover_java_tool("java"));
     let oracle = dir.join("oracle.jar");
     let has_oracle = oracle.is_file();
     concise = concise || has_oracle;
@@ -873,16 +908,33 @@ fn decode_hex_prefix(token: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn discover_tool(name: &str) -> PathBuf {
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return candidate;
+fn decode_java_unicode_escapes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'u') {
+            let mut u_end = i + 2;
+            while bytes.get(u_end) == Some(&b'u') {
+                u_end += 1;
+            }
+            if u_end + 4 <= bytes.len() {
+                if let Ok(hex) = std::str::from_utf8(&bytes[u_end..u_end + 4]) {
+                    if let Ok(code) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i = u_end + 4;
+                            continue;
+                        }
+                    }
+                }
             }
         }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8().max(1);
     }
-    PathBuf::from(format!("/opt/homebrew/opt/openjdk/bin/{name}"))
+    out
 }
 
 fn detect_java_package(path: &PathBuf) -> Option<String> {
