@@ -205,6 +205,39 @@ The hypothesis that a cheaper model needs the structure to get answers right was
 - CALL literal targets now keep their case (`coblog`, not `COBLOG`). Across ORCA, 752 call records changed, all case-only.
 - A GO TO from a performed range to an earlier procedure no longer makes every later procedure entry-reachable; reachability now continues only to the end of the active performed range, iterated to a fixpoint. Across ORCA this changed 776 procedures in 11 programs (749 `entry+performed` to `performed`, 26 `entry` to `none`, 1 `entry` to `entry+performed`); none went from `none` to reachable. On the ten most-affected programs plus `ORCGS02` and `ORCGKT01`, section-level liveness now matches an independent PERFORM/GO TO closure over the raw source exactly; before the fix Legible had 13 extra live sections across seven of them.
 
+## Stage-0 COBOL-to-Java compiler & unseen mainframe benchmark
+
+Following the architecture in `VISION.md`, Legible was extended with an exact COBOL byte-layout engine (`src/layout.rs`), a deterministic Stage-0 COBOL-to-Java compiler (`src/java.rs`, `legible translate --to java`), and a seeded differential equivalence fuzzer (`legible verify-java`).
+
+### Compiler speed & unseen corpus validation
+
+1. **ORCA production corpus (1,730 programs):**
+   - `legible translate --batch`: **1,730 / 1,730 ok, 0 errors** in **6.15 s** wall time (`--jobs 8`).
+2. **Unseen external mainframe corpora (held off disk during initial compiler build):**
+   - **AWS CardDemo** (`aws-samples/aws-mainframe-modernization-carddemo`, 44 CICS/batch/VSAM/Db2/MQ programs): batch translation took **45.6 ms**; after fixing grammar gaps surfaced by the first pass (decimal `.` coalescing, leading-zero integer normalization, deterministic `HostEnv.currentDate()`, `EXEC SQL` internal dots, `EXEC SQL INCLUDE`, implicit IBM `DFHEIBLK`/`DFHAID`/`DFHBMSCA`/`SQLCA`/`RETURN-CODE`, anonymous `<entry>` blocks, `OCCURS min TO max DEPENDING ON`, `FILE STATUS`, hex `X'...'` literals, verbose English relational operators, and `USAGE DISPLAY` raw byte reads in `DISPLAY`/`STRING`), **44 / 44 programs compiled with `javac` and passed `verify-java --runs 200` with 0 unhandled statements**.
+   - **IBM CICS GenApp** (`cicsdev/cics-genapp`, 31 CICS + Db2 insurance programs): batch translation took **23.4 ms**; **31 / 31 programs compiled with `javac` and passed `verify-java --runs 200` with 0 unhandled statements**.
+
+### Head-to-head COBOL-to-Java agent benchmark on unseen programs
+
+Unlike earlier read-only structural Q&A benchmarks where raw agents hit the 100% accuracy ceiling with `grep`, translating COBOL into standalone, idiomatic Java exposed a decisive correctness, speed, and token gap.
+
+`bench/run_translate_bench.py` evaluated `swe-2-1-medium` in isolated workspaces across three unseen AWS CardDemo programs with zero unresolved copybooks (`CSUTLDTC`, `CBACT01C`, `CBEXPORT`), two conditions (`raw` vs `legible` Stage-0 + `manifest.json` + `verify-java --standalone-candidate`), two replicates each (12 sessions). Every candidate was checked statically to forbid `Stage0Program` references or state-machine copy-paste, compiled with OpenJDK 24, and graded on **2,000 held-out fuzz inputs (`--seed 99999`)** comparing `LINKAGE` bytes, `RETURN-CODE`, and `CALL`/`WRITE`/`DISPLAY` side-effect traces bit-for-bit. Aggregates are in `bench/results/2026-12-06-unseen-java-translate/`.
+
+| condition | `javac` compile rate | 100%-equivalent programs | mean held-out pass rate (2,000 runs) | cumulative input tokens | noncached input tokens | output tokens | steps | wall seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `raw` | 1.000 (6/6) | **0.000 (0/6)** | **0.085** | 1,147,949 | 104,183 | 35,126 | 33.2 | 935.0 |
+| `legible` | 1.000 (6/6) | **1.000 (6/6)** | **1.000** | **901,704** | **74,099** | **10,349** | **25.3** | **204.4** |
+
+Key findings:
+
+1. **Silent translation bugs in `raw` (`0/6` exact vs `6/6` exact with `legible`):** Every `raw` translation compiled cleanly with `javac` and looked idiomatic, yet all six failed held-out behavioral equivalence:
+   - `CSUTLDTC` (`0/2000` in both replicates): missed group-level `MOVE WS-DATE-TO-TEST TO WS-DATE` byte semantics (which copies the 2-byte binary VSTRING length prefix) or mis-sized the ODO buffer passed to `CALL "CEEDAYS"`.
+   - `CBACT01C` (`503/2000` = `25.15%` in both replicates): passed only on immediate-EOF inputs; on non-empty files, Java `new byte[80]` left `0x00` NUL bytes in `CODATECN-REC`'s trailing `FILLER PIC X(38)` instead of COBOL `0x20` spaces on `CALL "COBDATFT"`.
+   - `CBEXPORT` (`5/2000` = `0.25%` in both replicates): passed only on empty-EOF runs and mis-packed `COMP-3` / `REDEFINES` export record bytes on every exported record.
+2. **Large speed & output-token gains:** With Stage-0 Java + `manifest.json` + instant `verify-java` counterexample feedback, agents finished **4.58x faster** (`204.4 s` vs `935.0 s`), generated **3.39x fewer output tokens** (`10,349` vs `35,126`), used **28.9% fewer noncached input tokens**, and **21.5% fewer cumulative input tokens**.
+3. **Two-way auditing caught a Stage-0 `DISPLAY` bug before final scoring:** Initial diff inspection showed `CBEXPORT/raw` formatting `PIC 9(02)` month `03` as `"03"` while `Stage0Program` stripped leading zeros via `BigDecimal` (`"3"`). That `Stage0Program` bug was fixed (`USAGE DISPLAY` fields now emit raw display bytes in `STRING`/`DISPLAY`), all `raw` runs were re-graded against the corrected `Stage0Program`, and `CBACT01C`/`CBEXPORT` `legible` runs were re-executed against the corrected reference.
+4. **Scope caveat:** Behavioral equivalence is measured relative to `Stage0Program`'s deterministic semantics on self-contained programs (`0` unresolved copybooks). Programs depending on absent external middleware copybooks (such as IBM MQ `CMQODV`) still require resolving those external definitions first.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

@@ -368,10 +368,11 @@ pub fn expand_source_with_encoding(
         );
     }
 
+    let tokens = coalesce_numeric_literals(&out.tokens);
     Ok(ExpandedSource {
         lines: out.lines,
         expanded_line_count: out.expanded_line_count,
-        tokens: out.tokens,
+        tokens,
         token_files: out.token_files,
         evidence_lines: state.evidence_lines,
         copies: state.copies,
@@ -671,13 +672,23 @@ impl<'a> ExpandState<'a> {
                 .line_is_copy
                 .and_then(|flags| flags.get(i).copied())
                 .unwrap_or_else(|| starts_with_copy(&line.text));
-            if is_copy_line {
+            let exec_include = scan_exec_sql_include(lines, i);
+            if is_copy_line || exec_include.is_some() {
                 let mut statement = line.text.trim().to_string();
                 let origin_line = line.line;
-                while !statement.trim_end().ends_with('.') && i + 1 < lines.len() {
-                    i += 1;
-                    statement.push(' ');
-                    statement.push_str(lines[i].text.trim());
+                let is_exec_include = if let Some((name, end_index)) = exec_include {
+                    i = end_index;
+                    statement = format!("COPY {name}.");
+                    true
+                } else {
+                    false
+                };
+                if !is_exec_include {
+                    while !statement.trim_end().ends_with('.') && i + 1 < lines.len() {
+                        i += 1;
+                        statement.push(' ');
+                        statement.push_str(lines[i].text.trim());
+                    }
                 }
 
                 match parse_copy_statement(&statement) {
@@ -790,21 +801,23 @@ impl<'a> ExpandState<'a> {
                                 }
                             }
                             None => {
-                                self.copies.push(CopyEvent {
-                                    name: copy.name.clone(),
-                                    origin_file: line.file.as_ref().to_string(),
-                                    line: origin_line,
-                                    status: "unresolved".into(),
-                                    resolved_path: None,
-                                    depth,
-                                });
-                                self.diagnostics.push(Diagnostic::warn(
-                                    "unresolved-copy",
-                                    line.file.as_ref(),
-                                    origin_line,
-                                    Some(copy.name.clone()),
-                                    format!("COPY {} could not be resolved", copy.name),
-                                ));
+                                if !(is_exec_include && copy.name == "SQLCA") {
+                                    self.copies.push(CopyEvent {
+                                        name: copy.name.clone(),
+                                        origin_file: line.file.as_ref().to_string(),
+                                        line: origin_line,
+                                        status: "unresolved".into(),
+                                        resolved_path: None,
+                                        depth,
+                                    });
+                                    self.diagnostics.push(Diagnostic::warn(
+                                        "unresolved-copy",
+                                        line.file.as_ref(),
+                                        origin_line,
+                                        Some(copy.name.clone()),
+                                        format!("COPY {} could not be resolved", copy.name),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -872,6 +885,41 @@ fn starts_with_copy(text: &str) -> bool {
     trimmed.len() > 4
         && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"COPY")
         && matches!(trimmed.as_bytes()[4], b' ' | b'\t')
+}
+
+fn scan_exec_sql_include(lines: &[SourceLine], start: usize) -> Option<(String, usize)> {
+    let first = lines.get(start)?;
+    let first_upper = first.text.trim_start().to_ascii_uppercase();
+    if !first_upper.starts_with("EXEC") {
+        return None;
+    }
+    let mut statement = first.text.trim().to_string();
+    let mut end = start;
+    while !statement.to_ascii_uppercase().contains("END-EXEC") && end + 1 < lines.len() {
+        end += 1;
+        statement.push(' ');
+        statement.push_str(lines[end].text.trim());
+    }
+    if !statement.to_ascii_uppercase().contains("END-EXEC") {
+        return None;
+    }
+    let words = simple_words(&statement)
+        .into_iter()
+        .map(|word| {
+            word.trim_matches(|ch: char| matches!(ch, '.' | ',' | '(' | ')'))
+                .to_ascii_uppercase()
+        })
+        .collect::<Vec<_>>();
+    if words.len() >= 4
+        && words[0] == "EXEC"
+        && words[1] == "SQL"
+        && words[2] == "INCLUDE"
+        && !words[3].is_empty()
+    {
+        Some((words[3].clone(), end))
+    } else {
+        None
+    }
 }
 
 fn parse_copy_statement(statement: &str) -> Option<CopyStatement> {
@@ -1714,6 +1762,64 @@ pub fn tokenize(lines: &[SourceLine]) -> Vec<Token> {
         tokenize_line_into(line, file_id, &mut tokens, &mut interner);
     }
     tokens
+}
+
+fn coalesce_numeric_literals(tokens: &[Token]) -> Vec<Token> {
+    fn adjacent(left: &Token, right: &Token, width: u32) -> bool {
+        left.line == right.line && left.col + width == right.col
+    }
+
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let sign_len = if matches!(tokens[i].text.as_str(), "+" | "-")
+            && tokens[i].kind == TokenKind::Punct
+            && tokens.get(i + 1).is_some_and(|token| {
+                token.kind == TokenKind::Number && adjacent(&tokens[i], token, 1)
+            }) {
+            1
+        } else {
+            0
+        };
+        let number_index = i + sign_len;
+        if tokens
+            .get(number_index)
+            .is_some_and(|token| token.kind == TokenKind::Number)
+            && tokens.get(number_index + 1).is_some_and(|token| {
+                token.kind == TokenKind::Punct
+                    && token.text == "."
+                    && adjacent(
+                        &tokens[number_index],
+                        token,
+                        tokens[number_index].text.len() as u32,
+                    )
+            })
+            && tokens.get(number_index + 2).is_some_and(|token| {
+                token.kind == TokenKind::Number && adjacent(&tokens[number_index + 1], token, 1)
+            })
+        {
+            let first = tokens[i];
+            let integer = tokens[number_index];
+            let fraction = tokens[number_index + 2];
+            let mut text =
+                String::with_capacity(sign_len + integer.text.len() + 1 + fraction.text.len());
+            if sign_len == 1 {
+                text.push_str(&tokens[i].text);
+            }
+            text.push_str(&integer.text);
+            text.push('.');
+            text.push_str(&fraction.text);
+            let mut token = if sign_len == 1 { first } else { integer };
+            token.text = intern_token_str_cached(&text);
+            token.kind = TokenKind::Number;
+            out.push(token);
+            i = number_index + 3;
+            continue;
+        }
+        out.push(tokens[i]);
+        i += 1;
+    }
+    out
 }
 
 fn scan_line_tokens(

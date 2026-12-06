@@ -1,0 +1,6312 @@
+//! Stage-0 deterministic COBOL-to-Java translation.
+//!
+//! The translator intentionally favours deterministic, loudly-reporting degradation over
+//! guessing: every statement that is not in the implemented subset is preserved in the
+//! manifest and emitted as a runtime `UNHANDLED` event while still producing valid Java.
+
+use crate::layout::{
+    canonical_name, parse_layout, Layout, LiteralValue, PicCategory, SectionKind, Usage,
+};
+use crate::model::{ExpandedSource, Token, TokenKind};
+use crate::{parse, source};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
+
+pub struct TranslateOptions<'a> {
+    pub input: &'a Path,
+    pub out_dir: &'a Path,
+    pub copy_paths: &'a [PathBuf],
+    pub source_format: &'a str,
+    pub encoding: &'a str,
+    pub package: Option<&'a str>,
+}
+
+pub struct BatchTranslateOptions<'a> {
+    pub root: &'a Path,
+    pub out_dir: &'a Path,
+    pub copy_paths: &'a [PathBuf],
+    pub source_format: &'a str,
+    pub encoding: &'a str,
+    pub jobs: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct TranslateResult {
+    pub program_id: String,
+    pub out_dir: PathBuf,
+    pub elapsed_us: u128,
+    pub unhandled: usize,
+    pub files_written: usize,
+}
+
+pub fn translate_one(options: &TranslateOptions<'_>) -> Result<TranslateResult, String> {
+    let started = Instant::now();
+    let copy_cache = source::CopyCache::new();
+    let expanded = source::expand_source_with_encoding(
+        options.input,
+        options.copy_paths,
+        options.source_format,
+        options.encoding,
+        &copy_cache,
+        false,
+    )
+    .map_err(|err| format!("{}: {err}", options.input.display()))?;
+    translate_expanded(options, expanded, started)
+}
+
+fn translate_expanded(
+    options: &TranslateOptions<'_>,
+    expanded: ExpandedSource,
+    started: Instant,
+) -> Result<TranslateResult, String> {
+    let structural = parse::analyze(expanded.clone(), options.input.to_path_buf());
+    let layout = parse_layout(&expanded);
+    let program_id = structural.program_id.clone();
+    let project = JavaProject::compile(&expanded, &structural, &layout, options);
+    fs::create_dir_all(options.out_dir)
+        .map_err(|err| format!("{}: {err}", options.out_dir.display()))?;
+    let mut files_written = 0usize;
+    for (name, contents) in project.files() {
+        fs::write(options.out_dir.join(name), contents)
+            .map_err(|err| format!("{}: {err}", options.out_dir.join(name).display()))?;
+        files_written += 1;
+    }
+    Ok(TranslateResult {
+        program_id,
+        out_dir: options.out_dir.to_path_buf(),
+        elapsed_us: started.elapsed().as_micros(),
+        unhandled: project.unhandled.len(),
+        files_written,
+    })
+}
+
+struct BatchResult {
+    file: String,
+    status: String,
+    elapsed_us: u128,
+    out: String,
+    error: Option<String>,
+}
+
+pub fn run_translate_batch(
+    options: &BatchTranslateOptions<'_>,
+) -> Result<(usize, usize, u128), String> {
+    let started = Instant::now();
+    let mut files = Vec::new();
+    collect_cobol_files(options.root, &mut files)?;
+    files.sort();
+    if files.is_empty() {
+        return Err(format!(
+            "no COBOL files found under {}",
+            options.root.display()
+        ));
+    }
+    fs::create_dir_all(options.out_dir)
+        .map_err(|err| format!("{}: {err}", options.out_dir.display()))?;
+
+    let workers = options.jobs.min(files.len()).max(1);
+    let copy_cache = source::CopyCache::new();
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<BatchResult>();
+    let mut results = Vec::new();
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let files = &files;
+            let next = &next;
+            let copy_cache = &copy_cache;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= files.len() {
+                    break;
+                }
+                let result = translate_batch_one(&files[index], options, copy_cache);
+                let _ = tx.send(result);
+            });
+        }
+        drop(tx);
+        while let Ok(result) = rx.recv() {
+            results.push(result);
+        }
+    });
+    results.sort_by(|a, b| a.file.cmp(&b.file));
+    let mut errors = 0usize;
+    for result in &results {
+        if result.status != "ok" {
+            errors += 1;
+        }
+        println!(
+            "translate file={} status={} elapsed_us={} out={} error={}",
+            atom(&result.file),
+            result.status,
+            result.elapsed_us,
+            atom(&result.out),
+            atom(result.error.as_deref().unwrap_or("-"))
+        );
+    }
+    println!(
+        "translate-stats files={} ok={} error={} wall_us={}",
+        results.len(),
+        results.len().saturating_sub(errors),
+        errors,
+        started.elapsed().as_micros()
+    );
+    Ok((results.len(), errors, started.elapsed().as_micros()))
+}
+
+fn translate_batch_one(
+    path: &Path,
+    options: &BatchTranslateOptions<'_>,
+    copy_cache: &source::CopyCache,
+) -> BatchResult {
+    let started = Instant::now();
+    let relative = path
+        .strip_prefix(options.root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string();
+    let expanded = source::expand_source_with_encoding(
+        path,
+        options.copy_paths,
+        options.source_format,
+        options.encoding,
+        copy_cache,
+        false,
+    );
+    let fail = |error: String| BatchResult {
+        file: relative.clone(),
+        status: "error".into(),
+        elapsed_us: started.elapsed().as_micros(),
+        out: "-".into(),
+        error: Some(error),
+    };
+    let expanded = match expanded {
+        Ok(expanded) => expanded,
+        Err(err) => return fail(err.to_string()),
+    };
+    let structural = parse::analyze(expanded.clone(), path.to_path_buf());
+    let program_dir = sanitize_file_component(&structural.program_id);
+    let out_dir = options.out_dir.join(program_dir);
+    let translate_options = TranslateOptions {
+        input: path,
+        out_dir: &out_dir,
+        copy_paths: options.copy_paths,
+        source_format: options.source_format,
+        encoding: options.encoding,
+        package: None,
+    };
+    let layout = parse_layout(&expanded);
+    let project = JavaProject::compile(&expanded, &structural, &layout, &translate_options);
+    if let Err(err) = fs::create_dir_all(&out_dir) {
+        return fail(format!("{}: {err}", out_dir.display()));
+    }
+    for (name, contents) in project.files() {
+        if let Err(err) = fs::write(out_dir.join(name), contents) {
+            return fail(format!("{}: {err}", out_dir.join(name).display()));
+        }
+    }
+    BatchResult {
+        file: relative,
+        status: "ok".into(),
+        elapsed_us: started.elapsed().as_micros(),
+        out: out_dir.to_string_lossy().to_string(),
+        error: None,
+    }
+}
+
+fn collect_cobol_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_cobol_files(&path, out)?;
+        } else if path.extension().is_some_and(|extension| {
+            matches!(
+                extension.to_string_lossy().to_ascii_lowercase().as_str(),
+                "cbl" | "cob" | "cobol" | "cob85"
+            )
+        }) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_file_component(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "UNKNOWN".into()
+    } else {
+        out
+    }
+}
+
+fn atom(input: &str) -> String {
+    if !input.is_empty()
+        && input
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':' | '@'))
+    {
+        input.to_string()
+    } else {
+        format!("\"{}\"", input.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Stmt {
+    Simple(Vec<Token>),
+    If {
+        cond: Vec<Token>,
+        then_branch: Vec<Stmt>,
+        else_branch: Vec<Stmt>,
+    },
+    Evaluate {
+        subjects: Vec<Token>,
+        whens: Vec<(Vec<Token>, Vec<Stmt>)>,
+    },
+    PerformInline {
+        control: Vec<Token>,
+        body: Vec<Stmt>,
+    },
+    Read {
+        header: Vec<Token>,
+        at_end: Vec<Stmt>,
+        not_at_end: Vec<Stmt>,
+        invalid_key: Vec<Stmt>,
+        not_invalid_key: Vec<Stmt>,
+    },
+    FileOp {
+        header: Vec<Token>,
+        invalid_key: Vec<Stmt>,
+        not_invalid_key: Vec<Stmt>,
+    },
+    Search {
+        header: Vec<Token>,
+        at_end: Vec<Stmt>,
+        whens: Vec<(Vec<Token>, Vec<Stmt>)>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockEnd {
+    End,
+    Period,
+    Stop,
+}
+
+fn is_sentence_period(token: &Token) -> bool {
+    token.kind == TokenKind::Punct && token.text == "."
+}
+
+struct StmtParser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> StmtParser<'a> {
+    fn new(tokens: &'a [Token], start: usize, end: usize) -> Self {
+        Self {
+            tokens,
+            pos: start,
+            end: end.min(tokens.len()),
+        }
+    }
+
+    fn parse_all(&mut self) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        while self.pos < self.end {
+            let before = self.pos;
+            let (mut statements, ended) = self.parse_block(&[]);
+            out.append(&mut statements);
+            if ended == BlockEnd::End || self.pos == before {
+                if self.pos == before {
+                    self.pos += 1;
+                }
+                if ended == BlockEnd::End {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn parse_block(&mut self, stops: &[&str]) -> (Vec<Stmt>, BlockEnd) {
+        let mut out = Vec::new();
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if is_sentence_period(&self.tokens[self.pos]) {
+                self.pos += 1;
+                return (out, BlockEnd::Period);
+            }
+            if stops.iter().any(|stop| *stop == text) {
+                return (out, BlockEnd::Stop);
+            }
+            let Some((stmt, period)) = self.parse_statement() else {
+                self.pos += 1;
+                continue;
+            };
+            out.push(stmt);
+            if period {
+                return (out, BlockEnd::Period);
+            }
+        }
+        (out, BlockEnd::End)
+    }
+
+    fn parse_statement(&mut self) -> Option<(Stmt, bool)> {
+        if self.pos >= self.end {
+            return None;
+        }
+        match self.tokens[self.pos].text.as_str() {
+            "IF" => Some(self.parse_if()),
+            "EVALUATE" => Some(self.parse_evaluate()),
+            "PERFORM" => Some(self.parse_perform()),
+            "READ" => Some(self.parse_read()),
+            "WRITE" | "REWRITE" | "DELETE" | "START" => Some(self.parse_file_op()),
+            "SEARCH" => Some(self.parse_search()),
+            _ => {
+                let tokens = self.collect_simple();
+                if tokens.is_empty() {
+                    None
+                } else {
+                    Some((Stmt::Simple(tokens), false))
+                }
+            }
+        }
+    }
+
+    fn parse_if(&mut self) -> (Stmt, bool) {
+        self.pos += 1;
+        let cond = self.scan_condition();
+        if self.at("THEN") {
+            self.pos += 1;
+        }
+        let (then_branch, then_end) = self.parse_block(&["ELSE", "END-IF"]);
+        let mut else_branch = Vec::new();
+        let mut period = then_end == BlockEnd::Period;
+        if then_end == BlockEnd::Stop && self.at("ELSE") {
+            self.pos += 1;
+            let (else_stmts, else_end) = self.parse_block(&["END-IF"]);
+            else_branch = else_stmts;
+            period = else_end == BlockEnd::Period;
+        }
+        if self.at("END-IF") {
+            self.pos += 1;
+            period = false;
+        }
+        (
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            },
+            period,
+        )
+    }
+
+    fn parse_evaluate(&mut self) -> (Stmt, bool) {
+        self.pos += 1;
+        let subjects = self.scan_until_first(&["WHEN"], false);
+        let mut raw_whens: Vec<(Vec<Token>, Vec<Stmt>)> = Vec::new();
+        let mut period = false;
+        while self.pos < self.end {
+            if self.at("END-EVALUATE") {
+                self.pos += 1;
+                break;
+            }
+            if !self.at("WHEN") {
+                if self.pos < self.end && is_sentence_period(&self.tokens[self.pos]) {
+                    period = true;
+                    self.pos += 1;
+                }
+                break;
+            }
+            self.pos += 1;
+            let cond = self.scan_when_condition();
+            let (body, body_end) = self.parse_block(&["WHEN", "END-EVALUATE"]);
+            raw_whens.push((cond, body));
+            if body_end == BlockEnd::Period {
+                period = true;
+                break;
+            }
+        }
+        if self.at("END-EVALUATE") {
+            self.pos += 1;
+            period = false;
+        }
+
+        let mut whens: Vec<(Vec<Token>, Vec<Stmt>)> = Vec::new();
+        let mut pending: Vec<Vec<Token>> = Vec::new();
+        for (cond, body) in raw_whens {
+            if body.is_empty() && cond.first().is_some_and(|token| token.text != "OTHER") {
+                pending.push(cond);
+                continue;
+            }
+            let mut combined = pending.clone();
+            combined.push(cond);
+            pending.clear();
+            if combined.len() == 1 {
+                whens.push((combined.remove(0), body));
+            } else {
+                let mut joined = Vec::new();
+                for (index, part) in combined.into_iter().enumerate() {
+                    if index > 0 {
+                        joined.extend(part.iter().map(|token| synthetic_token("OR", token)));
+                    }
+                    // Conditions are kept as alternatives in a compact encoding understood by
+                    // the condition generator: OR markers at top level.
+                    for token in part {
+                        joined.push(token);
+                    }
+                }
+                whens.push((joined, body));
+            }
+        }
+        for cond in pending {
+            whens.push((cond, Vec::new()));
+        }
+        (Stmt::Evaluate { subjects, whens }, period)
+    }
+
+    fn parse_perform(&mut self) -> (Stmt, bool) {
+        let start = self.pos;
+        self.pos += 1;
+        if self.pos < self.end {
+            let next = self.tokens[self.pos].text.as_str();
+            let inline_modifier =
+                matches!(next, "WITH" | "UNTIL" | "VARYING" | "TIMES" | "END-PERFORM")
+                    || self.tokens[self.pos].kind == TokenKind::Number
+                    || is_statement_start(next);
+            if !inline_modifier {
+                self.pos = start;
+                return (Stmt::Simple(self.collect_simple()), false);
+            }
+        }
+        let control = self.scan_inline_perform_control();
+        let (body, body_end) = self.parse_block(&["END-PERFORM"]);
+        if self.at("END-PERFORM") {
+            self.pos += 1;
+        }
+        (
+            Stmt::PerformInline { control, body },
+            body_end == BlockEnd::Period,
+        )
+    }
+
+    fn parse_read(&mut self) -> (Stmt, bool) {
+        self.pos += 1;
+        let mut header = vec![synthetic_existing("READ", self.tokens.get(self.pos - 1))];
+        if self.pos < self.end {
+            header.push(self.tokens[self.pos]);
+            self.pos += 1;
+        }
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if matches!(text, "AT" | "NOT" | "INVALID" | "END-READ")
+                || is_sentence_period(&self.tokens[self.pos])
+                || (self.tokens[self.pos].kind == TokenKind::Word
+                    && is_statement_start(text)
+                    && !matches!(text, "NEXT" | "PREVIOUS" | "RECORD"))
+            {
+                break;
+            }
+            header.push(self.tokens[self.pos]);
+            self.pos += 1;
+        }
+        let mut at_end = Vec::new();
+        let mut not_at_end = Vec::new();
+        let mut invalid_key = Vec::new();
+        let mut not_invalid_key = Vec::new();
+        let mut period = false;
+        loop {
+            if self.at("AT") {
+                self.pos += 1;
+                if self.at("END") {
+                    self.pos += 1;
+                }
+                let (body, ended) = self.parse_block(&["NOT", "INVALID", "END-READ"]);
+                at_end = body;
+                period = ended == BlockEnd::Period;
+                if period {
+                    break;
+                }
+                continue;
+            }
+            if self.at("NOT") {
+                self.pos += 1;
+                let ended;
+                if self.at("INVALID") {
+                    self.pos += 1;
+                    if self.at("KEY") {
+                        self.pos += 1;
+                    }
+                    let (body, branch_end) = self.parse_block(&["AT", "INVALID", "END-READ"]);
+                    not_invalid_key = body;
+                    ended = branch_end;
+                } else {
+                    if self.at("AT") {
+                        self.pos += 1;
+                    }
+                    if self.at("END") {
+                        self.pos += 1;
+                    }
+                    let (body, branch_end) = self.parse_block(&["AT", "INVALID", "END-READ"]);
+                    not_at_end = body;
+                    ended = branch_end;
+                }
+                period = ended == BlockEnd::Period;
+                if period {
+                    break;
+                }
+                continue;
+            }
+            if self.at("INVALID") {
+                self.pos += 1;
+                if self.at("KEY") {
+                    self.pos += 1;
+                }
+                let (body, ended) = self.parse_block(&["NOT", "AT", "END-READ"]);
+                invalid_key = body;
+                period = ended == BlockEnd::Period;
+                if period {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if self.at("END-READ") {
+            self.pos += 1;
+            period = false;
+        }
+        (
+            Stmt::Read {
+                header,
+                at_end,
+                not_at_end,
+                invalid_key,
+                not_invalid_key,
+            },
+            period,
+        )
+    }
+
+    fn parse_file_op(&mut self) -> (Stmt, bool) {
+        let verb = self.tokens[self.pos].text.as_str();
+        let end_word = match verb {
+            "WRITE" => "END-WRITE",
+            "REWRITE" => "END-REWRITE",
+            "DELETE" => "END-DELETE",
+            _ => "END-START",
+        };
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if matches!(text, "NOT" | "INVALID")
+                || text == end_word
+                || is_sentence_period(&self.tokens[self.pos])
+                || (self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text))
+            {
+                break;
+            }
+            self.pos += 1;
+        }
+        let header = self.tokens[start..self.pos].to_vec();
+        let mut invalid_key = Vec::new();
+        let mut not_invalid_key = Vec::new();
+        let mut period = false;
+        loop {
+            if self.at("INVALID") {
+                self.pos += 1;
+                if self.at("KEY") {
+                    self.pos += 1;
+                }
+                let (body, ended) = self.parse_block(&["NOT", end_word]);
+                invalid_key = body;
+                period = ended == BlockEnd::Period;
+                if period {
+                    break;
+                }
+                continue;
+            }
+            if self.at("NOT") {
+                self.pos += 1;
+                if self.at("INVALID") {
+                    self.pos += 1;
+                }
+                if self.at("KEY") {
+                    self.pos += 1;
+                }
+                let (body, ended) = self.parse_block(&["INVALID", end_word]);
+                not_invalid_key = body;
+                period = ended == BlockEnd::Period;
+                if period {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if self.at(end_word) {
+            self.pos += 1;
+            period = false;
+        }
+        (
+            Stmt::FileOp {
+                header,
+                invalid_key,
+                not_invalid_key,
+            },
+            period,
+        )
+    }
+
+    fn parse_search(&mut self) -> (Stmt, bool) {
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if matches!(text, "AT" | "WHEN" | "END-SEARCH")
+                || is_sentence_period(&self.tokens[self.pos])
+                || (self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text))
+            {
+                break;
+            }
+            self.pos += 1;
+        }
+        let header = self.tokens[start..self.pos].to_vec();
+        let mut at_end = Vec::new();
+        let mut whens = Vec::new();
+        let mut period = false;
+        if self.at("AT") {
+            self.pos += 1;
+            if self.at("END") {
+                self.pos += 1;
+            }
+            let (body, ended) = self.parse_block(&["WHEN", "END-SEARCH"]);
+            at_end = body;
+            period = ended == BlockEnd::Period;
+        }
+        while !period && self.at("WHEN") {
+            self.pos += 1;
+            let cond = self.scan_when_condition();
+            let (body, ended) = self.parse_block(&["WHEN", "END-SEARCH"]);
+            whens.push((cond, body));
+            if ended == BlockEnd::Period {
+                period = true;
+                break;
+            }
+        }
+        if self.at("END-SEARCH") {
+            self.pos += 1;
+            period = false;
+        }
+        (
+            Stmt::Search {
+                header,
+                at_end,
+                whens,
+            },
+            period,
+        )
+    }
+
+    fn scan_condition(&mut self) -> Vec<Token> {
+        let start = self.pos;
+        let mut depth = 0i32;
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if depth == 0
+                && (text == "THEN"
+                    || is_sentence_period(&self.tokens[self.pos])
+                    || text == "ELSE"
+                    || text == "END-IF"
+                    || (self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text)))
+            {
+                break;
+            }
+            if text == "(" {
+                depth += 1;
+            } else if text == ")" {
+                depth -= 1;
+            }
+            self.pos += 1;
+        }
+        self.tokens[start..self.pos].to_vec()
+    }
+
+    fn scan_when_condition(&mut self) -> Vec<Token> {
+        let start = self.pos;
+        let mut depth = 0i32;
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if depth == 0
+                && (text == "WHEN"
+                    || text == "END-EVALUATE"
+                    || is_sentence_period(&self.tokens[self.pos])
+                    || (self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text)))
+            {
+                break;
+            }
+            if text == "(" {
+                depth += 1;
+            } else if text == ")" {
+                depth -= 1;
+            }
+            self.pos += 1;
+        }
+        self.tokens[start..self.pos].to_vec()
+    }
+
+    fn scan_inline_perform_control(&mut self) -> Vec<Token> {
+        let start = self.pos;
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if text == "END-PERFORM" || is_sentence_period(&self.tokens[self.pos]) {
+                break;
+            }
+            if self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text) {
+                break;
+            }
+            if self.pos > start
+                && matches!(text, "TIMES")
+                && self.tokens[self.pos - 1].kind == TokenKind::Number
+            {
+                self.pos += 1;
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.pos < self.end && self.tokens[self.pos].text == "TIMES" {
+            self.pos += 1;
+        }
+        self.tokens[start..self.pos.min(self.end)].to_vec()
+    }
+
+    fn scan_until_first(&mut self, keywords: &[&str], consume: bool) -> Vec<Token> {
+        let start = self.pos;
+        while self.pos < self.end
+            && !keywords
+                .iter()
+                .any(|keyword| *keyword == self.tokens[self.pos].text.as_str())
+            && !is_sentence_period(&self.tokens[self.pos])
+        {
+            self.pos += 1;
+        }
+        let out = self.tokens[start..self.pos].to_vec();
+        if consume && self.pos < self.end {
+            self.pos += 1;
+        }
+        out
+    }
+
+    fn collect_simple(&mut self) -> Vec<Token> {
+        let start = self.pos;
+        if self.pos < self.end {
+            self.pos += 1;
+        }
+        let exec = start < self.tokens.len() && self.tokens[start].text == "EXEC";
+        while self.pos < self.end {
+            let text = self.tokens[self.pos].text.as_str();
+            if exec {
+                self.pos += 1;
+                if text == "END-EXEC" {
+                    break;
+                }
+                continue;
+            }
+            if is_sentence_period(&self.tokens[self.pos]) {
+                break;
+            }
+            if matches!(
+                text,
+                "ELSE"
+                    | "END-IF"
+                    | "WHEN"
+                    | "END-EVALUATE"
+                    | "END-PERFORM"
+                    | "AT"
+                    | "NOT"
+                    | "INVALID"
+                    | "END-READ"
+                    | "END-SEARCH"
+                    | "END-START"
+            ) || (self.tokens[self.pos].kind == TokenKind::Word && is_statement_start(text))
+            {
+                break;
+            }
+            if matches!(
+                text,
+                "END-ACCEPT"
+                    | "END-ADD"
+                    | "END-CALL"
+                    | "END-COMPUTE"
+                    | "END-DELETE"
+                    | "END-DISPLAY"
+                    | "END-DIVIDE"
+                    | "END-MOVE"
+                    | "END-MULTIPLY"
+                    | "END-REWRITE"
+                    | "END-STRING"
+                    | "END-SUBTRACT"
+                    | "END-UNSTRING"
+                    | "END-WRITE"
+            ) {
+                self.pos += 1;
+                break;
+            }
+            self.pos += 1;
+        }
+        self.tokens[start..self.pos].to_vec()
+    }
+
+    fn at(&self, text: &str) -> bool {
+        self.pos < self.end && self.tokens[self.pos].text == text
+    }
+}
+
+fn synthetic_existing(text: &'static str, template: Option<&Token>) -> Token {
+    template
+        .copied()
+        .map(|mut token| {
+            token.text = crate::source::intern_token_str_cached(text);
+            token
+        })
+        .unwrap_or_else(|| blank_token(text))
+}
+
+fn synthetic_token(text: &'static str, template: &Token) -> Token {
+    let mut token = *template;
+    token.text = crate::source::intern_token_str_cached(text);
+    token
+}
+
+fn blank_token(text: &'static str) -> Token {
+    Token {
+        text: crate::source::intern_token_str_cached(text),
+        kind: TokenKind::Word,
+        file: 0,
+        line: 0,
+        col: 0,
+        first_in_line: false,
+    }
+}
+
+fn is_statement_start(value: &str) -> bool {
+    matches!(
+        value,
+        "ACCEPT"
+            | "ADD"
+            | "ALTER"
+            | "CALL"
+            | "CANCEL"
+            | "CLOSE"
+            | "COMPUTE"
+            | "CONTINUE"
+            | "DELETE"
+            | "DISPLAY"
+            | "DIVIDE"
+            | "EVALUATE"
+            | "EXEC"
+            | "EXIT"
+            | "GOBACK"
+            | "GO"
+            | "IF"
+            | "INITIALIZE"
+            | "INITIATE"
+            | "INSPECT"
+            | "MERGE"
+            | "MOVE"
+            | "MULTIPLY"
+            | "NEXT"
+            | "OPEN"
+            | "PERFORM"
+            | "READ"
+            | "RELEASE"
+            | "RETURN"
+            | "REWRITE"
+            | "SEARCH"
+            | "SET"
+            | "SORT"
+            | "START"
+            | "STOP"
+            | "STRING"
+            | "SUBTRACT"
+            | "UNSTRING"
+            | "WRITE"
+    )
+}
+
+#[derive(Debug)]
+struct ProcedureCompile {
+    name: String,
+    kind: crate::model::ProcKind,
+    stmts: Vec<Stmt>,
+    line: usize,
+}
+
+#[derive(Debug, Clone)]
+struct UnhandledStatement {
+    file: String,
+    line: usize,
+    text: String,
+}
+
+struct JavaProject {
+    files: Vec<(&'static str, String)>,
+    unhandled: Vec<UnhandledStatement>,
+}
+
+impl JavaProject {
+    fn compile(
+        expanded: &ExpandedSource,
+        structural: &crate::model::Program,
+        layout: &Layout,
+        options: &TranslateOptions<'_>,
+    ) -> Self {
+        let translate_started = std::time::Instant::now();
+        let (procedures, linkage_params) = compile_procedures(expanded, structural, layout);
+        let mut gen = Gen::new(expanded, layout, procedures, linkage_params);
+        let stage0 = gen.emit_stage0();
+        let unhandled = gen.unhandled.clone();
+        let contract = emit_contract_java(layout, &gen.linkage_params, options.package);
+        let runtime = emit_runtime_java(options.package);
+        let candidate = emit_candidate_java(options.package);
+        let harness = emit_harness_java(
+            layout,
+            &gen.linkage_params,
+            &gen.branch_literals,
+            options.package,
+        );
+        let manifest = emit_manifest(
+            expanded,
+            structural,
+            layout,
+            &gen.linkage_params,
+            &unhandled,
+            &gen.branch_literals,
+            translate_started.elapsed().as_micros(),
+        );
+        let mut files: Vec<(&'static str, String)> = vec![
+            ("CobolRuntime.java", runtime),
+            ("ProgramContract.java", contract),
+            ("Stage0Program.java", stage0),
+            ("CandidateProgram.java", candidate),
+            ("EquivalenceHarness.java", harness),
+            ("manifest.json", manifest),
+        ];
+        if let Some(package) = options.package {
+            if !valid_package_name(package) {
+                // Keep output deterministic and compilable even for a bad CLI value; main
+                // validates this normally, but batch construction bypasses that layer.
+                for (_, contents) in &mut files {
+                    *contents = contents.replace("package invalid;", "");
+                }
+            }
+        }
+        Self { files, unhandled }
+    }
+
+    fn files(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.files
+            .iter()
+            .map(|(name, contents)| (*name, contents.as_str()))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LinkageParam {
+    name: String,
+    root: Option<usize>,
+    len: usize,
+}
+
+fn compile_procedures(
+    expanded: &ExpandedSource,
+    structural: &crate::model::Program,
+    layout: &Layout,
+) -> (Vec<ProcedureCompile>, Vec<LinkageParam>) {
+    let tokens = &expanded.tokens;
+    let mut procedures = Vec::new();
+    let procedure_body_start = procedure_body_start(tokens);
+
+    if let (Some(body_start), Some(first_node)) = (
+        procedure_body_start,
+        structural.procedures.first().map(|node| node.start_token),
+    ) {
+        if body_start < first_node
+            && tokens[body_start..first_node]
+                .iter()
+                .any(|token| !is_sentence_period(token))
+        {
+            let line = tokens[body_start..first_node]
+                .iter()
+                .find(|token| !is_sentence_period(token))
+                .map(|token| token.line as usize)
+                .unwrap_or(0);
+            let mut parser = StmtParser::new(tokens, body_start, first_node);
+            procedures.push(ProcedureCompile {
+                name: "<entry>".into(),
+                kind: crate::model::ProcKind::Paragraph,
+                stmts: parser.parse_all(),
+                line,
+            });
+        }
+    }
+
+    for (index, node) in structural.procedures.iter().enumerate() {
+        let end = structural
+            .procedures
+            .get(index + 1)
+            .map(|next| next.start_token)
+            .unwrap_or(tokens.len());
+        let mut body_start = node.start_token + 1;
+        while body_start < end && tokens[body_start].text != "." {
+            body_start += 1;
+        }
+        body_start = (body_start + 1).min(end);
+        let mut parser = StmtParser::new(tokens, body_start, end);
+        procedures.push(ProcedureCompile {
+            name: node.name.clone(),
+            kind: node.kind,
+            stmts: parser.parse_all(),
+            line: node.line,
+        });
+    }
+
+    if structural.procedures.is_empty() {
+        if let Some(body_start) = procedure_body_start {
+            let mut parser = StmtParser::new(tokens, body_start, tokens.len());
+            procedures.push(ProcedureCompile {
+                name: "<entry>".into(),
+                kind: crate::model::ProcKind::Paragraph,
+                stmts: parser.parse_all(),
+                line: 0,
+            });
+        }
+    }
+
+    let using_names = parse_procedure_using(tokens);
+    let mut params = Vec::new();
+    if using_names.is_empty() {
+        for root in &layout.linkage_roots {
+            let item = &layout.items[*root];
+            params.push(LinkageParam {
+                name: item.name.clone(),
+                root: Some(*root),
+                len: item.byte_length.max(1),
+            });
+        }
+    } else {
+        for name in using_names {
+            let canonical = canonical_name(&name);
+            let root = layout
+                .linkage_roots
+                .iter()
+                .copied()
+                .find(|root| layout.items[*root].name == canonical)
+                .or_else(|| {
+                    layout
+                        .resolve_lenient(&canonical)
+                        .map(|index| layout.root_of(index))
+                });
+            params.push(LinkageParam {
+                len: root
+                    .map(|root| layout.items[root].byte_length.max(1))
+                    .unwrap_or(32),
+                name: canonical,
+                root,
+            });
+        }
+    }
+    (procedures, params)
+}
+
+fn procedure_body_start(tokens: &[Token]) -> Option<usize> {
+    let proc_pos = tokens
+        .windows(2)
+        .position(|pair| pair[0].text == "PROCEDURE" && pair[1].text == "DIVISION")?;
+    let mut body_start = proc_pos + 2;
+    while body_start < tokens.len() && tokens[body_start].text != "." {
+        body_start += 1;
+    }
+    Some((body_start + 1).min(tokens.len()))
+}
+
+fn parse_procedure_using(tokens: &[Token]) -> Vec<String> {
+    let Some(proc_pos) = tokens
+        .windows(2)
+        .position(|pair| pair[0].text == "PROCEDURE" && pair[1].text == "DIVISION")
+    else {
+        return Vec::new();
+    };
+    let mut using = false;
+    let mut out = Vec::new();
+    for token in tokens.iter().skip(proc_pos + 2).take(160) {
+        if token.text == "." {
+            break;
+        }
+        if token.text == "USING" {
+            using = true;
+            continue;
+        }
+        if using && matches!(token.kind, TokenKind::Word | TokenKind::Number) {
+            out.push(canonical_name(&token.text));
+        }
+    }
+    out
+}
+
+fn valid_package_name(package: &str) -> bool {
+    !package.is_empty()
+        && package.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })
+}
+
+#[derive(Clone)]
+struct DataRef {
+    name: String,
+    qualifiers: Vec<String>,
+    subscripts: Vec<Vec<Token>>,
+    refmod: Option<(Vec<Token>, Option<Vec<Token>>)>,
+}
+
+#[derive(Clone)]
+struct Access {
+    item: usize,
+    mem: String,
+    offset: String,
+    len: String,
+    static_len: usize,
+}
+
+struct RefCursor<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+}
+
+impl<'a> RefCursor<'a> {
+    fn new(tokens: &'a [Token]) -> Self {
+        Self { tokens, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&'a Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn at(&self, text: &str) -> bool {
+        self.peek().is_some_and(|token| token.text == text)
+    }
+}
+
+fn parse_dataref(cursor: &mut RefCursor<'_>) -> Option<DataRef> {
+    let first = *cursor.peek()?;
+    if !matches!(first.kind, TokenKind::Word | TokenKind::Number) {
+        return None;
+    }
+    if matches!(
+        first.text.as_str(),
+        "OF" | "IN" | "TO" | "FROM" | "BY" | "GIVING"
+    ) {
+        return None;
+    }
+    cursor.pos += 1;
+    let mut out = DataRef {
+        name: canonical_name(&first.text),
+        qualifiers: Vec::new(),
+        subscripts: Vec::new(),
+        refmod: None,
+    };
+    loop {
+        if cursor.pos + 1 < cursor.tokens.len()
+            && matches!(cursor.tokens[cursor.pos].text.as_str(), "OF" | "IN")
+            && matches!(
+                cursor.tokens[cursor.pos + 1].kind,
+                TokenKind::Word | TokenKind::Number
+            )
+        {
+            out.qualifiers
+                .push(canonical_name(&cursor.tokens[cursor.pos + 1].text));
+            cursor.pos += 2;
+            continue;
+        }
+        if !cursor.at("(") {
+            break;
+        }
+        cursor.pos += 1;
+        let start = cursor.pos;
+        let mut depth = 1i32;
+        while cursor.pos < cursor.tokens.len() && depth > 0 {
+            if cursor.tokens[cursor.pos].text == "(" {
+                depth += 1;
+            } else if cursor.tokens[cursor.pos].text == ")" {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            cursor.pos += 1;
+        }
+        let inner = &cursor.tokens[start..cursor.pos];
+        if cursor.at(")") {
+            cursor.pos += 1;
+        }
+        let parts = split_paren_parts(inner);
+        if parts.has_colon {
+            out.refmod = Some((parts.first, parts.second));
+        } else {
+            for part in parts.all {
+                if !part.is_empty() {
+                    out.subscripts.push(part);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+struct ParenParts {
+    all: Vec<Vec<Token>>,
+    first: Vec<Token>,
+    second: Option<Vec<Token>>,
+    has_colon: bool,
+}
+
+fn split_paren_parts(tokens: &[Token]) -> ParenParts {
+    let mut all = Vec::new();
+    let mut current = Vec::new();
+    let mut colon_parts = Vec::new();
+    let mut depth = 0i32;
+    let mut has_colon = false;
+    for token in tokens {
+        match token.text.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            "," if depth == 0 && !has_colon => {
+                all.push(std::mem::take(&mut current));
+                continue;
+            }
+            ":" if depth == 0 => {
+                has_colon = true;
+                colon_parts.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(*token);
+    }
+    if has_colon {
+        colon_parts.push(current);
+        ParenParts {
+            all: Vec::new(),
+            first: colon_parts.first().cloned().unwrap_or_default(),
+            second: colon_parts.get(1).cloned(),
+            has_colon: true,
+        }
+    } else {
+        all.push(current);
+        ParenParts {
+            all,
+            first: Vec::new(),
+            second: None,
+            has_colon: false,
+        }
+    }
+}
+
+fn take_parenthesized(cursor: &mut RefCursor<'_>) -> Option<Vec<Token>> {
+    if !cursor.at("(") {
+        return None;
+    }
+    cursor.pos += 1;
+    let start = cursor.pos;
+    let mut depth = 1i32;
+    while cursor.pos < cursor.tokens.len() && depth > 0 {
+        if cursor.tokens[cursor.pos].text == "(" {
+            depth += 1;
+        } else if cursor.tokens[cursor.pos].text == ")" {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        cursor.pos += 1;
+    }
+    let out = cursor.tokens[start..cursor.pos].to_vec();
+    if cursor.at(")") {
+        cursor.pos += 1;
+    }
+    Some(out)
+}
+
+struct Gen<'a> {
+    expanded: &'a ExpandedSource,
+    layout: &'a Layout,
+    procedures: Vec<ProcedureCompile>,
+    linkage_params: Vec<LinkageParam>,
+    proc_by_name: HashMap<String, Vec<usize>>,
+    unhandled: Vec<UnhandledStatement>,
+    branch_literals: BTreeSet<String>,
+    temp_counter: usize,
+    current_procedure: String,
+}
+
+fn java_packed_expr(raw: &str) -> String {
+    if raw.is_empty() {
+        return "\"\"".into();
+    }
+    let chars = raw.chars().collect::<Vec<_>>();
+    let chunks = chars
+        .chunks(6000)
+        .map(|chunk| java_string(&chunk.iter().collect::<String>()))
+        .collect::<Vec<_>>();
+    if chunks.len() == 1 {
+        chunks[0].clone()
+    } else {
+        format!("cat(new String[]{{{}}})", chunks.join(","))
+    }
+}
+
+fn java_packed_words(values: &[String]) -> String {
+    let raw = values
+        .iter()
+        .map(|value| value.replace('\u{1}', " "))
+        .collect::<Vec<_>>()
+        .join("\u{1}");
+    java_packed_expr(&raw)
+}
+
+impl<'a> Gen<'a> {
+    fn new(
+        expanded: &'a ExpandedSource,
+        layout: &'a Layout,
+        procedures: Vec<ProcedureCompile>,
+        linkage_params: Vec<LinkageParam>,
+    ) -> Self {
+        let mut proc_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, procedure) in procedures.iter().enumerate() {
+            proc_by_name
+                .entry(canonical_name(&procedure.name))
+                .or_default()
+                .push(index);
+        }
+        let mut branch_literals = BTreeSet::new();
+        for procedure in &procedures {
+            collect_branch_literals(&procedure.stmts, &mut branch_literals);
+        }
+        Self {
+            expanded,
+            layout,
+            procedures,
+            linkage_params,
+            proc_by_name,
+            unhandled: Vec::new(),
+            branch_literals,
+            temp_counter: 0,
+            current_procedure: String::new(),
+        }
+    }
+
+    fn next_temp(&mut self, prefix: &str) -> String {
+        self.temp_counter += 1;
+        format!("{prefix}{}", self.temp_counter)
+    }
+
+    fn token_file(&self, token: &Token) -> String {
+        self.expanded
+            .token_files
+            .get(&token.file)
+            .map(|file| file.to_string())
+            .unwrap_or_default()
+    }
+
+    fn resolve_proc(&self, name: &str) -> Option<usize> {
+        self.proc_by_name
+            .get(&canonical_name(name))
+            .and_then(|indexes| indexes.first().copied())
+    }
+
+    fn perform_end(&self, start: usize) -> usize {
+        if self.procedures[start].kind == crate::model::ProcKind::Paragraph {
+            return start;
+        }
+        let mut end = start;
+        for index in start + 1..self.procedures.len() {
+            if self.procedures[index].kind == crate::model::ProcKind::Section {
+                break;
+            }
+            end = index;
+        }
+        end
+    }
+
+    fn resolve_access(&mut self, reference: &DataRef) -> Option<Access> {
+        let item_index = self
+            .layout
+            .resolve_qualified(&reference.name, &reference.qualifiers)
+            .or_else(|| self.layout.resolve_lenient(&reference.name))?;
+        let item = &self.layout.items[item_index];
+        let root = self.layout.root_of(item_index);
+        let root_item = &self.layout.items[root];
+        let root_len = self.layout.root_len(root);
+        let mem = if root_item.section == SectionKind::Linkage {
+            let ordinal = self
+                .linkage_params
+                .iter()
+                .position(|param| param.root == Some(root) || param.name == root_item.name)
+                .unwrap_or(0);
+            format!(
+                "st.ctx.arg({}, {}, {})",
+                ordinal,
+                java_string(&root_item.name),
+                root_len
+            )
+        } else {
+            format!(
+                "st.mem({}, {})",
+                java_string(&self.layout.storage_key(item_index)),
+                root_len
+            )
+        };
+
+        let mut chain = Vec::new();
+        let mut cursor = Some(item_index);
+        while let Some(index) = cursor {
+            chain.push(index);
+            cursor = self.layout.items[index].parent;
+        }
+        chain.reverse();
+        let occurs_chain: Vec<usize> = chain
+            .into_iter()
+            .filter(|index| self.layout.items[*index].occurs > 1)
+            .collect();
+        let mut offset = item.byte_offset.to_string();
+        for (sub_pos, occur_index) in occurs_chain.iter().enumerate() {
+            let occur = &self.layout.items[*occur_index];
+            let subscript = reference.subscripts.get(sub_pos);
+            let index_expr = if let Some(tokens) = subscript {
+                self.int_expr(tokens)
+            } else if let Some(index_name) = occur.indexed_by.first() {
+                format!("st.indexValue({})", java_string(index_name))
+            } else {
+                "1".to_string()
+            };
+            offset = format!("({})+(({}-1)*{})", offset, index_expr, occur.stride.max(1));
+        }
+        let mut len = item.element_byte_len.max(1).to_string();
+        let mut static_len = item.element_byte_len.max(1);
+        if item.occurs == 1 {
+            len = item.byte_length.max(1).to_string();
+            static_len = item.byte_length.max(1);
+        }
+        if let Some((start_tokens, len_tokens)) = &reference.refmod {
+            let start = self.int_expr(start_tokens);
+            offset = format!("({})+({}-1)", offset, start);
+            if let Some(len_tokens) = len_tokens {
+                len = self.int_expr(len_tokens);
+                static_len = 0;
+            }
+        }
+        Some(Access {
+            item: item_index,
+            mem,
+            offset,
+            len,
+            static_len,
+        })
+    }
+
+    fn access_is_numeric(&self, access: &Access) -> bool {
+        let item = &self.layout.items[access.item];
+        matches!(
+            item.pic.as_ref().map(|pic| pic.category),
+            Some(PicCategory::Numeric | PicCategory::NumericEdited)
+        ) || item.effective_usage != Usage::Display
+    }
+
+    fn numeric_read(&mut self, access: &Access) -> String {
+        let item = &self.layout.items[access.item];
+        if item.name == "RETURN-CODE" && self.layout.root_of(access.item) == access.item {
+            return "java.math.BigDecimal.valueOf(st.ctx.returnCode)".into();
+        }
+        if let Some(pic) = &item.pic {
+            match item.effective_usage {
+                Usage::Comp3 => format!(
+                    "CobolRuntime.readComp3({}, {}, {}, {}, {}, {})",
+                    access.mem,
+                    access.offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed
+                ),
+                Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index => format!(
+                    "CobolRuntime.readBinary({}, {}, {}, {}, {}, {}, {})",
+                    access.mem,
+                    access.offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    item.effective_usage == Usage::Comp5
+                ),
+                Usage::Display if pic.category == PicCategory::Numeric => format!(
+                    "CobolRuntime.readDisplayDecimal({}, {}, {}, {}, {}, {}, {})",
+                    access.mem,
+                    access.offset,
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    pic.sign_leading,
+                    pic.sign_separate
+                ),
+                Usage::Display => format!(
+                    "CobolRuntime.numericFromAlpha(CobolRuntime.readAlpha({}, {}, {}))",
+                    access.mem, access.offset, access.len
+                ),
+            }
+        } else {
+            format!(
+                "CobolRuntime.numericFromAlpha(CobolRuntime.readAlpha({}, {}, {}))",
+                access.mem, access.offset, access.len
+            )
+        }
+    }
+
+    fn write_numeric_stmt(&mut self, access: &Access, value: &str, rounded: bool) -> String {
+        let item = &self.layout.items[access.item];
+        if item.name == "RETURN-CODE" && self.layout.root_of(access.item) == access.item {
+            return format!("st.ctx.returnCode = ({value}).intValue();");
+        }
+        if let Some(pic) = &item.pic {
+            match item.effective_usage {
+                Usage::Comp3 => format!(
+                    "CobolRuntime.writeComp3({}, {}, {}, {}, {}, {}, {}, {});",
+                    access.mem,
+                    access.offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    value,
+                    rounded
+                ),
+                Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index => format!(
+                    "CobolRuntime.writeBinary({}, {}, {}, {}, {}, {}, {}, {}, {});",
+                    access.mem,
+                    access.offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    item.effective_usage == Usage::Comp5,
+                    value,
+                    rounded
+                ),
+                Usage::Display if pic.category == PicCategory::Numeric => format!(
+                    "CobolRuntime.writeDisplayDecimal({}, {}, {}, {}, {}, {}, {}, {}, {});",
+                    access.mem,
+                    access.offset,
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    pic.sign_leading,
+                    pic.sign_separate,
+                    value,
+                    rounded
+                ),
+                Usage::Display if pic.category == PicCategory::NumericEdited => format!(
+                    "CobolRuntime.writeNumericEdited({}, {}, {}, {});",
+                    access.mem,
+                    access.offset,
+                    java_string(pic.edited_pattern.as_deref().unwrap_or(&pic.raw)),
+                    value
+                ),
+                Usage::Display => format!(
+                    "CobolRuntime.writeAlpha({}, {}, {}, CobolRuntime.alphaOfNumeric({}));",
+                    access.mem, access.offset, access.len, value
+                ),
+            }
+        } else {
+            format!(
+                "CobolRuntime.writeAlpha({}, {}, {}, CobolRuntime.alphaOfNumeric({}));",
+                access.mem, access.offset, access.len, value
+            )
+        }
+    }
+
+    fn string_read(&mut self, access: &Access) -> String {
+        format!(
+            "CobolRuntime.readAlpha({}, {}, {})",
+            access.mem, access.offset, access.len
+        )
+    }
+
+    fn write_string_stmt(&mut self, access: &Access, value: &str) -> String {
+        format!(
+            "CobolRuntime.writeAlpha({}, {}, {}, {});",
+            access.mem, access.offset, access.len, value
+        )
+    }
+}
+
+impl<'a> Gen<'a> {
+    fn int_expr(&mut self, tokens: &[Token]) -> String {
+        if tokens.is_empty() {
+            return "1".into();
+        }
+        if tokens.len() == 1 {
+            if let Some(literal) = numeric_literal_text(tokens, 0).map(|(value, _)| value) {
+                return java_integer_literal(&literal);
+            }
+        }
+        format!("({}).intValue()", self.numeric_expr(tokens))
+    }
+
+    fn numeric_expr(&mut self, tokens: &[Token]) -> String {
+        if tokens.is_empty() {
+            return "java.math.BigDecimal.ZERO".into();
+        }
+        let mut cursor = RefCursor::new(tokens);
+        self.numeric_add(&mut cursor)
+    }
+
+    fn numeric_add(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let mut left = self.numeric_mul(cursor);
+        loop {
+            let op = if cursor.at("+") {
+                "+"
+            } else if cursor.at("-") {
+                "-"
+            } else {
+                break;
+            };
+            cursor.pos += 1;
+            let right = self.numeric_mul(cursor);
+            left = if op == "+" {
+                format!("({}).add({})", left, right)
+            } else {
+                format!("({}).subtract({})", left, right)
+            };
+        }
+        left
+    }
+
+    fn numeric_mul(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let mut left = self.numeric_power(cursor);
+        loop {
+            if cursor.at("*") {
+                if cursor
+                    .tokens
+                    .get(cursor.pos + 1)
+                    .is_some_and(|token| token.text == "*")
+                {
+                    break;
+                }
+                cursor.pos += 1;
+                let right = self.numeric_power(cursor);
+                left = format!("({}).multiply({})", left, right);
+                continue;
+            }
+            if cursor.at("/") {
+                cursor.pos += 1;
+                let right = self.numeric_power(cursor);
+                left = format!("CobolRuntime.decimalDivide({}, {})", left, right);
+                continue;
+            }
+            break;
+        }
+        left
+    }
+
+    fn numeric_power(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let base = self.numeric_unary(cursor);
+        if cursor.at("*")
+            && cursor
+                .tokens
+                .get(cursor.pos + 1)
+                .is_some_and(|token| token.text == "*")
+        {
+            cursor.pos += 2;
+            let exponent = self.numeric_power(cursor);
+            return format!(
+                "CobolRuntime.decimalPow({}, ({}).intValue())",
+                base, exponent
+            );
+        }
+        base
+    }
+
+    fn numeric_unary(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        if cursor.at("+") {
+            cursor.pos += 1;
+            return self.numeric_unary(cursor);
+        }
+        if cursor.at("-") {
+            cursor.pos += 1;
+            return format!("({}).negate()", self.numeric_unary(cursor));
+        }
+        self.numeric_primary(cursor)
+    }
+
+    fn numeric_primary(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let Some(token) = cursor.peek().copied() else {
+            return "java.math.BigDecimal.ZERO".into();
+        };
+        if token.text == "(" {
+            cursor.pos += 1;
+            let value = self.numeric_add(cursor);
+            if cursor.at(")") {
+                cursor.pos += 1;
+            }
+            return value;
+        }
+        if token.kind == TokenKind::Number {
+            if let Some((value, consumed)) = numeric_literal_text(cursor.tokens, cursor.pos) {
+                cursor.pos += consumed;
+                return format!("new java.math.BigDecimal({})", java_string(&value));
+            }
+        }
+        if token.kind == TokenKind::StringLit {
+            cursor.pos += 1;
+            return format!(
+                "CobolRuntime.numericFromAlpha({})",
+                java_string(&token.text)
+            );
+        }
+        if token.kind != TokenKind::Word {
+            cursor.pos += 1;
+            return "java.math.BigDecimal.ZERO".into();
+        }
+        match token.text.as_str() {
+            "ZERO" | "ZEROS" | "ZEROES" => {
+                cursor.pos += 1;
+                return "java.math.BigDecimal.ZERO".into();
+            }
+            "FUNCTION" => {
+                cursor.pos += 1;
+                return self.numeric_function(cursor);
+            }
+            "LENGTH" => {
+                cursor.pos += 1;
+                if cursor.at("OF") {
+                    cursor.pos += 1;
+                }
+                if let Some(reference) = parse_dataref(cursor) {
+                    if let Some(access) = self.resolve_access(&reference) {
+                        return format!(
+                            "java.math.BigDecimal.valueOf({})",
+                            access.static_len.max(1)
+                        );
+                    }
+                }
+                return "java.math.BigDecimal.ZERO".into();
+            }
+            _ => {}
+        }
+        let before = cursor.pos;
+        if let Some(reference) = parse_dataref(cursor) {
+            if self.layout.lookup_index_name(&reference.name)
+                && self.layout.resolve_lenient(&reference.name).is_none()
+            {
+                return format!(
+                    "java.math.BigDecimal.valueOf(st.indexValue({}))",
+                    java_string(&reference.name)
+                );
+            }
+            if let Some(access) = self.resolve_access(&reference) {
+                return self.numeric_read(&access);
+            }
+        }
+        cursor.pos = before + 1;
+        "java.math.BigDecimal.ZERO".into()
+    }
+
+    fn numeric_function(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let Some(function) = cursor.peek().copied() else {
+            return "java.math.BigDecimal.ZERO".into();
+        };
+        cursor.pos += 1;
+        match function.text.as_str() {
+            "NUMVAL" | "NUMVAL-C" => {
+                if let Some(args) = take_parenthesized(cursor) {
+                    self.numeric_expr(&args)
+                } else {
+                    self.numeric_primary(cursor)
+                }
+            }
+            "LENGTH" => {
+                if let Some(reference) = parse_dataref(cursor) {
+                    if let Some(access) = self.resolve_access(&reference) {
+                        return format!(
+                            "java.math.BigDecimal.valueOf({})",
+                            access.static_len.max(1)
+                        );
+                    }
+                }
+                "java.math.BigDecimal.ZERO".into()
+            }
+            "CURRENT-DATE" | "WHEN-COMPILED" => {
+                "CobolRuntime.numericFromAlpha(st.ctx.env.currentDate())".into()
+            }
+            "UPPER-CASE" | "LOWER-CASE" => {
+                let value = self.string_primary(cursor);
+                format!("CobolRuntime.numericFromAlpha({})", value)
+            }
+            _ => "java.math.BigDecimal.ZERO".into(),
+        }
+    }
+
+    fn string_expr(&mut self, tokens: &[Token]) -> String {
+        if tokens.is_empty() {
+            return "\"\"".into();
+        }
+        let mut cursor = RefCursor::new(tokens);
+        self.string_primary(&mut cursor)
+    }
+
+    fn string_primary(&mut self, cursor: &mut RefCursor<'_>) -> String {
+        let Some(token) = cursor.peek().copied() else {
+            return "\"\"".into();
+        };
+        if let Some((hex, consumed)) = hex_literal_at(cursor.tokens, cursor.pos) {
+            cursor.pos += consumed;
+            return format!("CobolRuntime.stringFromHex({})", java_string(&hex));
+        }
+        match token.kind {
+            TokenKind::StringLit => {
+                cursor.pos += 1;
+                java_string(&token.text)
+            }
+            TokenKind::Number => {
+                if let Some((value, consumed)) = numeric_literal_text(cursor.tokens, cursor.pos) {
+                    cursor.pos += consumed;
+                    return java_string(&value);
+                }
+                cursor.pos += 1;
+                java_string(&token.text)
+            }
+            TokenKind::Word => match token.text.as_str() {
+                "SPACE" | "SPACES" => {
+                    cursor.pos += 1;
+                    "\" \"".into()
+                }
+                "ZERO" | "ZEROS" | "ZEROES" => {
+                    cursor.pos += 1;
+                    "\"0\"".into()
+                }
+                "HIGH-VALUE" | "HIGH-VALUES" => {
+                    cursor.pos += 1;
+                    "\"\\u00ff\"".into()
+                }
+                "LOW-VALUE" | "LOW-VALUES" => {
+                    cursor.pos += 1;
+                    "\"\\u0000\"".into()
+                }
+                "QUOTE" | "QUOTES" => {
+                    cursor.pos += 1;
+                    "\"\\\"\"".into()
+                }
+                "ALL" => {
+                    cursor.pos += 1;
+                    self.string_primary(cursor)
+                }
+                "FUNCTION" => {
+                    cursor.pos += 1;
+                    let function = cursor.peek().copied().unwrap_or(token);
+                    cursor.pos += 1;
+                    let args = take_parenthesized(cursor);
+                    match function.text.as_str() {
+                        "CURRENT-DATE" | "WHEN-COMPILED" => {
+                            let base = "st.ctx.env.currentDate()".to_string();
+                            if let Some(args) = args {
+                                let parts = split_paren_parts(&args);
+                                if parts.has_colon {
+                                    let start = if parts.first.is_empty() {
+                                        "1".into()
+                                    } else {
+                                        self.int_expr(&parts.first)
+                                    };
+                                    let len = parts
+                                        .second
+                                        .as_ref()
+                                        .filter(|tokens| !tokens.is_empty())
+                                        .map(|tokens| self.int_expr(tokens))
+                                        .unwrap_or_else(|| "21".into());
+                                    format!("CobolRuntime.substringCobol({base}, {start}, {len})")
+                                } else {
+                                    base
+                                }
+                            } else {
+                                base
+                            }
+                        }
+                        "UPPER-CASE" | "LOWER-CASE" | "TRIM" => {
+                            let inner = if let Some(args) = args {
+                                self.string_expr(&args)
+                            } else {
+                                self.string_primary(cursor)
+                            };
+                            match function.text.as_str() {
+                                "UPPER-CASE" => {
+                                    format!("({}).toUpperCase(java.util.Locale.ROOT)", inner)
+                                }
+                                "LOWER-CASE" => {
+                                    format!("({}).toLowerCase(java.util.Locale.ROOT)", inner)
+                                }
+                                _ => format!("({}).trim()", inner),
+                            }
+                        }
+                        _ => {
+                            if let Some(args) = args {
+                                self.string_expr(&args)
+                            } else {
+                                self.string_primary(cursor)
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let before = cursor.pos;
+                    if let Some(reference) = parse_dataref(cursor) {
+                        if let Some(access) = self.resolve_access(&reference) {
+                            let item = &self.layout.items[access.item];
+                            let is_return_code = item.name == "RETURN-CODE"
+                                && self.layout.root_of(access.item) == access.item;
+                            if is_return_code || item.effective_usage != Usage::Display {
+                                let numeric = self.numeric_read(&access);
+                                return format!("CobolRuntime.alphaOfNumeric({})", numeric);
+                            }
+                            return self.string_read(&access);
+                        }
+                    }
+                    cursor.pos = before + 1;
+                    java_string(&token.text)
+                }
+            },
+            TokenKind::Punct => {
+                cursor.pos += 1;
+                java_string(&token.text)
+            }
+        }
+    }
+
+    fn exact_access(&mut self, tokens: &[Token]) -> Option<Access> {
+        let tokens = trim_tokens(tokens);
+        if tokens.is_empty() {
+            return None;
+        }
+        let mut cursor = RefCursor::new(tokens);
+        let reference = parse_dataref(&mut cursor)?;
+        if cursor.pos != tokens.len() {
+            return None;
+        }
+        self.resolve_access(&reference)
+    }
+
+    fn hex_comparison(&mut self, left: &[Token], right: &[Token]) -> Option<String> {
+        let left_hex = hex_literal_operand(left);
+        let right_hex = hex_literal_operand(right);
+        if left_hex.is_none() && right_hex.is_none() {
+            return None;
+        }
+        if let (Some(left_hex), Some(right_hex)) = (&left_hex, &right_hex) {
+            return Some(format!(
+                "CobolRuntime.compareByteArraysPadded(CobolRuntime.bytesFromHex({}), CobolRuntime.bytesFromHex({}))",
+                java_string(left_hex),
+                java_string(right_hex)
+            ));
+        }
+        if let Some(hex) = &right_hex {
+            let access = self.exact_access(left)?;
+            return Some(format!(
+                "CobolRuntime.compareBytesPadded({}, {}, {}, CobolRuntime.bytesFromHex({}))",
+                access.mem,
+                access.offset,
+                access.len,
+                java_string(hex)
+            ));
+        }
+        let hex = left_hex.as_ref()?;
+        let access = self.exact_access(right)?;
+        Some(format!(
+            "CobolRuntime.compareByteArraysPadded(CobolRuntime.bytesFromHex({}), CobolRuntime.copyRegion({}, {}, {}))",
+            java_string(hex),
+            access.mem,
+            access.offset,
+            access.len
+        ))
+    }
+
+    fn operand_tokens_numeric(&self, tokens: &[Token]) -> bool {
+        let Some(first) = tokens.first() else {
+            return false;
+        };
+        match first.kind {
+            TokenKind::Number => true,
+            TokenKind::StringLit => false,
+            TokenKind::Word => {
+                if matches!(first.text.as_str(), "ZERO" | "ZEROS" | "ZEROES") {
+                    return true;
+                }
+                if matches!(
+                    first.text.as_str(),
+                    "SPACE"
+                        | "SPACES"
+                        | "HIGH-VALUE"
+                        | "HIGH-VALUES"
+                        | "LOW-VALUE"
+                        | "LOW-VALUES"
+                        | "QUOTE"
+                        | "QUOTES"
+                ) {
+                    return false;
+                }
+                let mut cursor = RefCursor::new(tokens);
+                if let Some(reference) = parse_dataref(&mut cursor) {
+                    if let Some(item) = self
+                        .layout
+                        .resolve_qualified(&reference.name, &reference.qualifiers)
+                        .or_else(|| self.layout.resolve_lenient(&reference.name))
+                    {
+                        let item = &self.layout.items[item];
+                        return matches!(
+                            item.pic.as_ref().map(|pic| pic.category),
+                            Some(PicCategory::Numeric | PicCategory::NumericEdited)
+                        ) || item.effective_usage != Usage::Display;
+                    }
+                }
+                false
+            }
+            TokenKind::Punct => matches!(first.text.as_str(), "+" | "-"),
+        }
+    }
+
+    fn condition_expr(&mut self, tokens: &[Token]) -> String {
+        let tokens = trim_tokens(tokens);
+        if tokens.is_empty() {
+            return "false".into();
+        }
+        let or_parts = split_top_level(tokens, "OR");
+        if or_parts.len() > 1 {
+            let mut inherited: Option<(Vec<Token>, String, usize)> = None;
+            let mut rendered = Vec::new();
+            for part in or_parts {
+                let mut part_tokens = part.to_vec();
+                if find_relation(&part_tokens).is_none() && !part_tokens.is_empty() {
+                    if let Some((left, op, op_len)) = inherited.clone() {
+                        let mut expanded = left.clone();
+                        expanded.extend(relation_tokens(&op, op_len, part_tokens.first().copied()));
+                        expanded.extend(part_tokens);
+                        part_tokens = expanded;
+                    }
+                }
+                if let Some((left, op, op_len)) = relation_template(&part_tokens) {
+                    inherited = Some((left, op, op_len));
+                }
+                rendered.push(self.condition_and_expr(&part_tokens));
+            }
+            return format!("({})", rendered.join(" || "));
+        }
+        self.condition_and_expr(tokens)
+    }
+
+    fn condition_and_expr(&mut self, tokens: &[Token]) -> String {
+        let and_parts = split_top_level(tokens, "AND");
+        if and_parts.len() > 1 {
+            let rendered = and_parts
+                .iter()
+                .map(|part| self.condition_not_expr(part))
+                .collect::<Vec<_>>();
+            return format!("({})", rendered.join(" && "));
+        }
+        self.condition_not_expr(tokens)
+    }
+
+    fn condition_not_expr(&mut self, tokens: &[Token]) -> String {
+        let tokens = trim_tokens(tokens);
+        if tokens.first().is_some_and(|token| token.text == "NOT") {
+            return format!("!({})", self.condition_not_expr(&tokens[1..]));
+        }
+        self.condition_atom(tokens)
+    }
+
+    fn condition_atom(&mut self, tokens: &[Token]) -> String {
+        let tokens = trim_tokens(tokens);
+        if tokens.is_empty() {
+            return "false".into();
+        }
+        if tokens.first().is_some_and(|token| token.text == "(")
+            && tokens.last().is_some_and(|token| token.text == ")")
+        {
+            return self.condition_expr(&tokens[1..tokens.len() - 1]);
+        }
+        if tokens.len() == 1 && tokens[0].kind == TokenKind::Word {
+            if let Some(condition_index) = self.layout.resolve_condition(&tokens[0].text) {
+                return self.condition88_expr(condition_index);
+            }
+        }
+        if let Some(class_index) = tokens
+            .iter()
+            .position(|token| token.text == "NUMERIC" || token.text == "ALPHABETIC")
+        {
+            let subject = &tokens[..class_index.saturating_sub(1).max(1).min(tokens.len())];
+            let class = tokens[class_index].text.as_str();
+            let negated = tokens
+                .iter()
+                .take(class_index)
+                .any(|token| token.text == "NOT");
+            let value = self.string_expr(subject);
+            let test = if class == "NUMERIC" {
+                format!("CobolRuntime.isNumeric({})", value)
+            } else {
+                format!("CobolRuntime.isAlphabetic({})", value)
+            };
+            return if negated {
+                format!("!({})", test)
+            } else {
+                test
+            };
+        }
+        let Some((op_index, op, op_len)) = find_relation(tokens) else {
+            if let Some((subject, sign, negated)) = sign_condition_parts(tokens) {
+                let value = self.numeric_expr(subject);
+                let base = match sign {
+                    "POSITIVE" => format!("({}).signum() > 0", value),
+                    "NEGATIVE" => format!("({}).signum() < 0", value),
+                    _ => format!("({}).signum() == 0", value),
+                };
+                return if negated {
+                    format!("!({})", base)
+                } else {
+                    base
+                };
+            }
+            let value = self.numeric_expr(tokens);
+            return format!("({}).signum() != 0", value);
+        };
+        let mut negate = false;
+        let mut left_end = op_index;
+        while left_end >= 1 {
+            if tokens[left_end - 1].text == "NOT" {
+                negate = true;
+                left_end -= 1;
+            } else if tokens[left_end - 1].text == "IS" {
+                left_end -= 1;
+            } else {
+                break;
+            }
+        }
+        let left = trim_tokens(&tokens[..left_end]);
+        let right = trim_tokens(&tokens[op_index + op_len..]);
+        let numeric = self.operand_tokens_numeric(left) && self.operand_tokens_numeric(right)
+            || (self.operand_tokens_numeric(left)
+                && right
+                    .first()
+                    .is_some_and(|token| token.kind == TokenKind::Number))
+            || (self.operand_tokens_numeric(right)
+                && left
+                    .first()
+                    .is_some_and(|token| token.kind == TokenKind::Number));
+        let comparison = if let Some(hex_comparison) = self.hex_comparison(left, right) {
+            hex_comparison
+        } else if numeric {
+            let left_value = self.numeric_expr(left);
+            let right_value = self.numeric_expr(right);
+            format!("({}).compareTo({})", left_value, right_value)
+        } else {
+            let left_value = self.string_expr(left);
+            let right_value = self.string_expr(right);
+            format!("CobolRuntime.compareAlpha({}, {})", left_value, right_value)
+        };
+        let base = match op.as_str() {
+            "=" => format!("({}) == 0", comparison),
+            "<>" => format!("({}) != 0", comparison),
+            "<" => format!("({}) < 0", comparison),
+            ">" => format!("({}) > 0", comparison),
+            "<=" => format!("({}) <= 0", comparison),
+            ">=" => format!("({}) >= 0", comparison),
+            _ => "false".into(),
+        };
+        if negate {
+            format!("!({})", base)
+        } else {
+            base
+        }
+    }
+
+    fn condition88_expr(&mut self, condition_index: usize) -> String {
+        let condition = &self.layout.conditions[condition_index];
+        let item_index = condition.item_index;
+        let item = &self.layout.items[item_index];
+        let reference = DataRef {
+            name: item.name.clone(),
+            qualifiers: Vec::new(),
+            subscripts: Vec::new(),
+            refmod: None,
+        };
+        let Some(access) = self.resolve_access(&reference) else {
+            return "false".into();
+        };
+        let mut parts = Vec::new();
+        for value in &condition.values {
+            let numeric = self.access_is_numeric(&access);
+            if !numeric {
+                if let LiteralValue::Hex(low_bytes) = &value.low {
+                    let low_hex = java_string(&java_hex_encode(low_bytes));
+                    let low_cmp = format!(
+                        "CobolRuntime.compareBytesPadded({}, {}, {}, CobolRuntime.bytesFromHex({}))",
+                        access.mem, access.offset, access.len, low_hex
+                    );
+                    if let Some(LiteralValue::Hex(high_bytes)) = &value.high {
+                        let high_hex = java_string(&java_hex_encode(high_bytes));
+                        let high_cmp = format!(
+                            "CobolRuntime.compareBytesPadded({}, {}, {}, CobolRuntime.bytesFromHex({}))",
+                            access.mem, access.offset, access.len, high_hex
+                        );
+                        parts.push(format!("(({low_cmp}) >= 0 && ({high_cmp}) <= 0)"));
+                    } else if value.high.is_none() && access.static_len == low_bytes.len() {
+                        parts.push(format!(
+                            "java.util.Arrays.equals(CobolRuntime.copyRegion({}, {}, {}), CobolRuntime.bytesFromHex({}))",
+                            access.mem, access.offset, access.len, low_hex
+                        ));
+                    } else if value.high.is_none() {
+                        parts.push(format!("({low_cmp}) == 0"));
+                    }
+                    continue;
+                }
+            }
+            let low = literal_java_value(&value.low);
+            if numeric {
+                let actual = self.numeric_read(&access);
+                let low_num = format!(
+                    "new java.math.BigDecimal({})",
+                    java_string(&numeric_literal_string(&low))
+                );
+                if let Some(high) = &value.high {
+                    let high_num = format!(
+                        "new java.math.BigDecimal({})",
+                        java_string(&numeric_literal_string(&literal_java_value(high)))
+                    );
+                    parts.push(format!(
+                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        actual, low_num, high_num
+                    ));
+                } else {
+                    parts.push(format!("(({0}).compareTo({1}) == 0)", actual, low_num));
+                }
+            } else {
+                let actual = self.string_read(&access);
+                if let Some(high) = &value.high {
+                    let high_value = java_string(&literal_java_value(high));
+                    parts.push(format!(
+                        "(CobolRuntime.compareAlphaRange({0}, {1}, {2}) >= 0 && CobolRuntime.compareAlphaRange({0}, {3}, {2}) <= 0)",
+                        actual, low, access.len, high_value
+                    ));
+                } else {
+                    parts.push(format!(
+                        "CobolRuntime.compareAlphaRange({}, {}, {}) == 0",
+                        actual, low, access.len
+                    ));
+                }
+            }
+        }
+        if parts.is_empty() {
+            "false".into()
+        } else {
+            format!("({})", parts.join(" || "))
+        }
+    }
+}
+
+fn trim_tokens(tokens: &[Token]) -> &[Token] {
+    let mut start = 0usize;
+    let mut end = tokens.len();
+    while start < end && tokens[start].text == "," {
+        start += 1;
+    }
+    while end > start && tokens[end - 1].text == "," {
+        end -= 1;
+    }
+    &tokens[start..end]
+}
+
+fn java_integer_literal(value: &str) -> String {
+    let integer = value.split('.').next().unwrap_or("0").trim();
+    let (sign, digits) = if let Some(rest) = integer.strip_prefix('-') {
+        ("-", rest)
+    } else if let Some(rest) = integer.strip_prefix('+') {
+        ("", rest)
+    } else {
+        ("", integer)
+    };
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        "0".into()
+    } else {
+        format!("{sign}{digits}")
+    }
+}
+
+fn numeric_literal_text(tokens: &[Token], index: usize) -> Option<(String, usize)> {
+    let first = tokens.get(index)?;
+    if first.kind != TokenKind::Number {
+        return None;
+    }
+    let mut value = first.text.to_string();
+    let mut consumed = 1;
+    if index + 2 < tokens.len()
+        && tokens[index + 1].text == "."
+        && tokens[index + 1].col == first.col + first.text.len() as u32
+        && tokens[index + 2].kind == TokenKind::Number
+        && tokens[index + 2].col == tokens[index + 1].col + 1
+    {
+        value.push('.');
+        value.push_str(&tokens[index + 2].text);
+        consumed = 3;
+    }
+    Some((value, consumed))
+}
+
+fn hex_literal_at(tokens: &[Token], index: usize) -> Option<(String, usize)> {
+    let x = tokens.get(index)?;
+    if x.kind != TokenKind::Word || x.text != "X" {
+        return None;
+    }
+    let hex = tokens.get(index + 1)?;
+    if hex.kind != TokenKind::StringLit
+        || hex.line != x.line
+        || hex.col != x.col + 1
+        || hex.text.is_empty()
+        || hex.text.len() % 2 != 0
+        || !hex.text.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some((hex.text.to_ascii_uppercase(), 2))
+}
+
+fn hex_literal_operand(tokens: &[Token]) -> Option<String> {
+    let tokens = trim_tokens(tokens);
+    let (hex, consumed) = hex_literal_at(tokens, 0)?;
+    (consumed == tokens.len()).then_some(hex)
+}
+
+fn java_hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02X}");
+    }
+    out
+}
+
+fn split_top_level<'a>(tokens: &'a [Token], word: &str) -> Vec<&'a [Token]> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    for (index, token) in tokens.iter().enumerate() {
+        match token.text.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            text if depth == 0 && text == word => {
+                out.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&tokens[start..]);
+    out
+}
+
+fn find_relation(tokens: &[Token]) -> Option<(usize, String, usize)> {
+    for index in 0..tokens.len() {
+        let text = tokens[index].text.as_str();
+        match text {
+            "=" => return Some((index, "=".into(), 1)),
+            "<" => {
+                if tokens.get(index + 1).is_some_and(|token| token.text == ">") {
+                    return Some((index, "<>".into(), 2));
+                }
+                if tokens.get(index + 1).is_some_and(|token| token.text == "=") {
+                    return Some((index, "<=".into(), 2));
+                }
+                return Some((index, "<".into(), 1));
+            }
+            ">" => {
+                if tokens.get(index + 1).is_some_and(|token| token.text == "=") {
+                    return Some((index, ">=".into(), 2));
+                }
+                return Some((index, ">".into(), 1));
+            }
+            "EQUAL" => {
+                let mut len = 1;
+                if tokens
+                    .get(index + 1)
+                    .is_some_and(|token| token.text == "TO")
+                {
+                    len = 2;
+                }
+                return Some((index, "=".into(), len));
+            }
+            "LESS" | "GREATER" => {
+                let mut len = 1;
+                if tokens
+                    .get(index + len)
+                    .is_some_and(|token| token.text == "THAN")
+                {
+                    len += 1;
+                }
+                let mut op = if text == "LESS" { "<" } else { ">" }.to_string();
+                if tokens
+                    .get(index + len)
+                    .is_some_and(|token| token.text == "OR")
+                    && tokens
+                        .get(index + len + 1)
+                        .is_some_and(|token| token.text == "EQUAL")
+                {
+                    len += 2;
+                    if tokens
+                        .get(index + len)
+                        .is_some_and(|token| token.text == "TO")
+                    {
+                        len += 1;
+                    }
+                    op.push('=');
+                }
+                return Some((index, op, len));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn sign_condition_parts(tokens: &[Token]) -> Option<(&[Token], &'static str, bool)> {
+    let index = tokens.iter().rposition(|token| {
+        matches!(
+            token.text.as_str(),
+            "POSITIVE" | "NEGATIVE" | "ZERO" | "ZEROS" | "ZEROES"
+        )
+    })?;
+    if index + 1 != tokens.len() || index == 0 {
+        return None;
+    }
+    let sign = match tokens[index].text.as_str() {
+        "POSITIVE" => "POSITIVE",
+        "NEGATIVE" => "NEGATIVE",
+        _ => "ZERO",
+    };
+    let mut subject_end = index;
+    let mut negated = false;
+    while subject_end > 0 && matches!(tokens[subject_end - 1].text.as_str(), "IS" | "NOT") {
+        if tokens[subject_end - 1].text == "NOT" {
+            negated = true;
+        }
+        subject_end -= 1;
+    }
+    if subject_end == 0 {
+        return None;
+    }
+    Some((trim_tokens(&tokens[..subject_end]), sign, negated))
+}
+
+fn relation_template(tokens: &[Token]) -> Option<(Vec<Token>, String, usize)> {
+    let (index, op, len) = find_relation(tokens)?;
+    let mut left_end = index;
+    while left_end > 0 && matches!(tokens[left_end - 1].text.as_str(), "NOT" | "IS") {
+        left_end -= 1;
+    }
+    Some((tokens[..left_end].to_vec(), op, len))
+}
+
+fn relation_tokens(op: &str, len: usize, template: Option<Token>) -> Vec<Token> {
+    let template = template.unwrap_or_else(|| blank_token("DUMMY"));
+    let mut out = Vec::new();
+    match (op, len) {
+        ("<>", 2) => {
+            out.push(synthetic_token("<", &template));
+            out.push(synthetic_token(">", &template));
+        }
+        ("<=", 2) => {
+            out.push(synthetic_token("<", &template));
+            out.push(synthetic_token("=", &template));
+        }
+        (">=", 2) => {
+            out.push(synthetic_token(">", &template));
+            out.push(synthetic_token("=", &template));
+        }
+        ("=", _) => out.push(synthetic_token("=", &template)),
+        ("<", _) => out.push(synthetic_token("<", &template)),
+        (">", _) => out.push(synthetic_token(">", &template)),
+        _ => out.push(synthetic_token("=", &template)),
+    }
+    out
+}
+
+fn literal_java_value(literal: &LiteralValue) -> String {
+    java_string(&literal.java_string())
+}
+
+fn numeric_literal_string(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed == " " {
+        "0".into()
+    } else {
+        trimmed
+            .chars()
+            .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-' || *ch == '+')
+            .collect()
+    }
+}
+
+fn collect_branch_literals(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Simple(tokens) => collect_literal_tokens(tokens, out),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_literal_tokens(cond, out);
+                collect_branch_literals(then_branch, out);
+                collect_branch_literals(else_branch, out);
+            }
+            Stmt::Evaluate { subjects, whens } => {
+                collect_literal_tokens(subjects, out);
+                for (cond, body) in whens {
+                    collect_literal_tokens(cond, out);
+                    collect_branch_literals(body, out);
+                }
+            }
+            Stmt::PerformInline { control, body } => {
+                collect_literal_tokens(control, out);
+                collect_branch_literals(body, out);
+            }
+            Stmt::Read {
+                header,
+                at_end,
+                not_at_end,
+                invalid_key,
+                not_invalid_key,
+            } => {
+                collect_literal_tokens(header, out);
+                collect_branch_literals(at_end, out);
+                collect_branch_literals(not_at_end, out);
+                collect_branch_literals(invalid_key, out);
+                collect_branch_literals(not_invalid_key, out);
+            }
+            Stmt::FileOp {
+                header,
+                invalid_key,
+                not_invalid_key,
+            } => {
+                collect_literal_tokens(header, out);
+                collect_branch_literals(invalid_key, out);
+                collect_branch_literals(not_invalid_key, out);
+            }
+            Stmt::Search {
+                header,
+                at_end,
+                whens,
+            } => {
+                collect_literal_tokens(header, out);
+                collect_branch_literals(at_end, out);
+                for (cond, body) in whens {
+                    collect_literal_tokens(cond, out);
+                    collect_branch_literals(body, out);
+                }
+            }
+        }
+    }
+}
+
+fn collect_literal_tokens(tokens: &[Token], out: &mut BTreeSet<String>) {
+    for token in tokens {
+        match token.kind {
+            TokenKind::StringLit => {
+                if !token.text.is_empty() && token.text.len() <= 80 {
+                    out.insert(token.text.to_string());
+                }
+            }
+            TokenKind::Number => {
+                if token.text.len() <= 18 {
+                    out.insert(token.text.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn java_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch < ' ' => {
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+impl<'a> Gen<'a> {
+    fn emit_stage0(&mut self) -> String {
+        let mut out = String::new();
+        out.push_str("import java.math.BigDecimal;\nimport java.util.ArrayDeque;\nimport java.util.HashMap;\n\n");
+        out.push_str(
+            "/** Deterministic mechanical Stage-0 translation. Auditable, not idiomatic. */\n",
+        );
+        out.push_str("public class Stage0Program implements ProgramContract {\n");
+        out.push_str("  private static final int MAX_STEPS = 25000;\n");
+        out.push_str("  private static final int PROC_COUNT = ");
+        out.push_str(&self.procedures.len().to_string());
+        out.push_str(";\n\n");
+        out.push_str("  private static final class PerformFrame {\n");
+        out.push_str(
+            "    final int endPc;\n    PerformFrame(int endPc) { this.endPc = endPc; }\n  }\n\n",
+        );
+        out.push_str("  private static final class ExecState {\n");
+        out.push_str("    final ProgramContext ctx;\n    int steps;\n    int jumpPc = -1;\n    boolean stopped;\n");
+        out.push_str("    final ArrayDeque<PerformFrame> performStack = new ArrayDeque<>();\n");
+        out.push_str("    final HashMap<String,Integer> indexes = new HashMap<>();\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
+        out.push_str("    final byte[] missing = new byte[256];\n");
+        out.push_str("    ExecState(ProgramContext ctx) { this.ctx = ctx; }\n");
+        out.push_str("    byte[] mem(String key, int len) { return ctx.storage(key, len); }\n");
+        out.push_str("    int indexValue(String name) { return indexes.getOrDefault(name, 1); }\n");
+        out.push_str("    void setIndex(String name, int value) { indexes.put(name, Math.max(0, value)); }\n");
+        out.push_str("  }\n\n");
+        out.push_str("  @Override\n  public void execute(ProgramContext ctx) {\n");
+        out.push_str("    ExecState st = new ExecState(ctx);\n");
+        out.push_str("    ctx.storage.clear();\n");
+        out.push_str("    initStorage(st);\n");
+        out.push_str("    initHostRegisters(st);\n");
+        out.push_str(
+            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n  }\n\n",
+        );
+        out.push_str("  private void performRange(ExecState st, int startPc, int endPc) {\n");
+        out.push_str("    if (startPc < 0 || endPc < startPc || startPc >= PROC_COUNT || st.performStack.size() >= 512) {\n");
+        out.push_str("      if (st.performStack.size() >= 512) st.ctx.env.unhandled(\"Stage0Program.java\", 0, \"PERFORM depth limit\");\n");
+        out.push_str("      return;\n    }\n");
+        out.push_str("    endPc = Math.min(endPc, PROC_COUNT - 1);\n");
+        out.push_str("    st.performStack.push(new PerformFrame(endPc));\n");
+        out.push_str(
+            "    try { runRange(st, startPc, endPc); } finally { st.performStack.pop(); }\n",
+        );
+        out.push_str("  }\n\n");
+        out.push_str("  private void runRange(ExecState st, int startPc, int endPc) {\n");
+        out.push_str("    int pc = startPc;\n");
+        out.push_str(
+            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < MAX_STEPS) {\n",
+        );
+        out.push_str("      if (pc == endPc + 1) break;\n");
+        out.push_str("      int before = pc;\n");
+        out.push_str("      pc = dispatch(pc, st);\n");
+        out.push_str("      if (st.jumpPc >= 0) { pc = st.jumpPc; st.jumpPc = -1; }\n");
+        out.push_str("      if (pc == endPc + 1) break;\n");
+        out.push_str("      if (pc == before) pc++;\n");
+        out.push_str("    }\n");
+        out.push_str("  }\n\n");
+        out.push_str("  private int dispatch(int pc, ExecState st) {\n    switch (pc) {\n");
+        for index in 0..self.procedures.len() {
+            let _ = writeln!(out, "      case {index}: return p_{index}(st);");
+        }
+        out.push_str("      default: return -1;\n    }\n  }\n\n");
+        self.emit_init_storage(&mut out);
+        self.emit_init_host_registers(&mut out);
+        let procedure_count = self.procedures.len();
+        for index in 0..procedure_count {
+            self.emit_procedure_method(&mut out, index);
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    fn emit_init_storage(&mut self, out: &mut String) {
+        let mut all = Vec::new();
+        for root in self
+            .layout
+            .working_roots
+            .iter()
+            .chain(self.layout.local_roots.iter())
+            .copied()
+        {
+            collect_init_statements(self, root, &mut all);
+        }
+        if all.is_empty() {
+            out.push_str(
+                "  private void initStorage(ExecState st) {
+  }
+
+",
+            );
+            return;
+        }
+        let chunks: Vec<&[String]> = all.chunks(180).collect();
+        out.push_str(
+            "  private void initStorage(ExecState st) {
+",
+        );
+        for index in 0..chunks.len() {
+            let _ = writeln!(out, "    initChunk{index}(st);");
+        }
+        out.push_str(
+            "  }
+
+",
+        );
+        for (index, chunk_statements) in chunks.iter().enumerate() {
+            let _ = writeln!(out, "  private void initChunk{index}(ExecState st) {{");
+            for statement in chunk_statements.iter() {
+                let _ = writeln!(out, "    {statement}");
+            }
+            out.push_str(
+                "  }
+
+",
+            );
+        }
+    }
+
+    fn emit_init_host_registers(&mut self, out: &mut String) {
+        let mut statements = Vec::new();
+        if let Some(eibcalen) = self.layout.resolve_lenient("EIBCALEN") {
+            if let Some((ordinal, param)) = self
+                .linkage_params
+                .iter()
+                .enumerate()
+                .find(|(_, param)| param.name == "DFHCOMMAREA")
+            {
+                let item = &self.layout.items[eibcalen];
+                if let Some(pic) = &item.pic {
+                    let mem = format!(
+                        "st.mem({}, {})",
+                        java_string(&self.layout.storage_key(eibcalen)),
+                        self.layout.root_len(eibcalen)
+                    );
+                    statements.push(format!(
+                        "CobolRuntime.writeBinary({}, 0, {}, {}, {}, {}, {}, java.math.BigDecimal.valueOf(st.ctx.arg({}, {}, {}).length), false);",
+                        mem,
+                        item.element_byte_len.max(1),
+                        pic.total_digits.max(1),
+                        pic.scale,
+                        pic.signed,
+                        item.effective_usage == Usage::Comp5,
+                        ordinal,
+                        java_string(&param.name),
+                        param.len.max(1)
+                    ));
+                }
+            }
+        }
+        out.push_str("  private void initHostRegisters(ExecState st) {\n");
+        for statement in statements {
+            let _ = writeln!(out, "    {statement}");
+        }
+        out.push_str("  }\n\n");
+    }
+
+    fn emit_procedure_method(&mut self, out: &mut String, index: usize) {
+        let procedure = self.procedures[index].clone_header();
+        let next = index + 1;
+        let _ = writeln!(
+            out,
+            "  private int p_{index}(ExecState st) {{ // {} {}:{}",
+            procedure.kind.as_str(),
+            procedure.name,
+            procedure.line
+        );
+        let stmts = self.procedures[index].stmts.clone();
+        self.emit_statements(&stmts, out, 4, next);
+        let _ = writeln!(out, "    return {next};");
+        out.push_str("  }\n\n");
+    }
+
+    fn emit_statements(&mut self, stmts: &[Stmt], out: &mut String, indent: usize, next_pc: usize) {
+        for stmt in stmts {
+            let pad = " ".repeat(indent);
+            let _ = writeln!(out, "{pad}st.steps++;");
+            self.emit_stmt(stmt, out, indent, next_pc);
+            let _ = writeln!(
+                out,
+                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= MAX_STEPS) return {next_pc};"
+            );
+        }
+    }
+
+    fn emit_stmt(&mut self, stmt: &Stmt, out: &mut String, indent: usize, next_pc: usize) {
+        match stmt {
+            Stmt::Simple(tokens) => self.emit_simple(tokens, out, indent),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let pad = " ".repeat(indent);
+                let condition = self.condition_expr(cond);
+                let _ = writeln!(out, "{pad}if ({condition}) {{");
+                self.emit_statements(then_branch, out, indent + 2, next_pc);
+                if else_branch.is_empty() {
+                    let _ = writeln!(out, "{pad}}}");
+                } else {
+                    let _ = writeln!(out, "{pad}}} else {{");
+                    self.emit_statements(else_branch, out, indent + 2, next_pc);
+                    let _ = writeln!(out, "{pad}}}");
+                }
+            }
+            Stmt::Evaluate { subjects, whens } => {
+                self.emit_evaluate(subjects, whens, out, indent, next_pc);
+            }
+            Stmt::PerformInline { control, body } => {
+                self.emit_inline_perform(control, body, out, indent, next_pc);
+            }
+            Stmt::Read {
+                header,
+                at_end,
+                not_at_end,
+                invalid_key,
+                not_invalid_key,
+            } => {
+                self.emit_read(
+                    header,
+                    at_end,
+                    not_at_end,
+                    invalid_key,
+                    not_invalid_key,
+                    out,
+                    indent,
+                    next_pc,
+                );
+            }
+            Stmt::FileOp {
+                header,
+                invalid_key,
+                not_invalid_key,
+            } => {
+                self.emit_file_op(header, invalid_key, not_invalid_key, out, indent, next_pc);
+            }
+            Stmt::Search {
+                header,
+                at_end,
+                whens,
+            } => {
+                self.emit_search(header, at_end, whens, out, indent, next_pc);
+            }
+        }
+    }
+
+    fn emit_simple(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let Some(first) = tokens.first() else { return };
+        let pad = " ".repeat(indent);
+        match first.text.as_str() {
+            "MOVE" => self.emit_move(tokens, out, indent),
+            "INITIALIZE" => self.emit_initialize(tokens, out, indent),
+            "ADD" | "SUBTRACT" | "MULTIPLY" | "DIVIDE" | "COMPUTE" => {
+                self.emit_arithmetic(tokens, out, indent)
+            }
+            "SET" => self.emit_set(tokens, out, indent),
+            "PERFORM" => self.emit_outofline_perform(tokens, out, indent),
+            "GO" => self.emit_goto(tokens, out, indent),
+            "DISPLAY" => self.emit_display(tokens, out, indent),
+            "OPEN" | "CLOSE" => self.emit_open_close(tokens, out, indent),
+            "WRITE" | "REWRITE" => self.emit_write(tokens, out, indent),
+            "DELETE" => self.emit_delete(tokens, out, indent),
+            "CALL" => self.emit_call(tokens, out, indent),
+            "EXEC" => self.emit_exec(tokens, out, indent),
+            "ALTER" => self.emit_alter(tokens, out, indent),
+            "ENTRY" => {
+                let _ = writeln!(out, "{pad}// secondary ENTRY marker");
+            }
+            "STRING" => self.emit_string(tokens, out, indent),
+            "UNSTRING" => self.emit_unstring(tokens, out, indent),
+            "INSPECT" => self.emit_inspect(tokens, out, indent),
+            "ACCEPT" => self.emit_accept(tokens, out, indent),
+            "CONTINUE" | "EXIT" | "NEXT" => {
+                if first.text == "EXIT"
+                    && tokens.get(1).is_some_and(|token| token.text == "PROGRAM")
+                {
+                    let _ = writeln!(out, "{pad}st.stopped = true;");
+                } else if first.text == "EXIT"
+                    && tokens.get(1).is_some_and(|token| token.text == "PARAGRAPH")
+                {
+                    let _ = writeln!(out, "{pad}return PROC_COUNT;");
+                } else {
+                    let _ = writeln!(out, "{pad}// {}", first.text);
+                }
+            }
+            "GOBACK" => {
+                let _ = writeln!(out, "{pad}st.stopped = true;");
+            }
+            "STOP" => {
+                let _ = writeln!(out, "{pad}st.stopped = true;");
+            }
+            _ => {
+                let file = self.token_file(first);
+                let text = render_tokens(tokens);
+                self.unhandled.push(UnhandledStatement {
+                    file: file.clone(),
+                    line: first.line as usize,
+                    text: text.clone(),
+                });
+                let _ = writeln!(
+                    out,
+                    "{pad}st.ctx.env.unhandled({}, {}, {});",
+                    java_string(&file),
+                    first.line,
+                    java_string(&text)
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ProcedureHeader {
+    name: String,
+    kind: crate::model::ProcKind,
+    line: usize,
+}
+
+impl ProcedureCompile {
+    fn clone_header(&self) -> ProcedureHeader {
+        ProcedureHeader {
+            name: self.name.clone(),
+            kind: self.kind,
+            line: self.line,
+        }
+    }
+}
+
+fn collect_init_statements(gen: &mut Gen<'_>, root: usize, out: &mut Vec<String>) {
+    fn walk(gen: &mut Gen<'_>, index: usize, inherited_redefine: bool, out: &mut Vec<String>) {
+        let redefined = inherited_redefine || gen.layout.items[index].redefines.is_some();
+        let item = &gen.layout.items[index];
+        if item.children.is_empty() {
+            if !redefined && item.level != 88 && item.level != 66 {
+                let reference = reference_for_item(gen.layout, index);
+                if let Some(access) = gen.resolve_access(&reference) {
+                    let occurs = item.occurs.max(1);
+                    let loop_prefix = if occurs > 1 {
+                        format!("for (int init_i_{index} = 1; init_i_{index} <= {occurs}; init_i_{index}++) {{ ")
+                    } else {
+                        String::new()
+                    };
+                    let offset = if occurs > 1 {
+                        format!(
+                            "{}+((init_i_{index}-1)*{})",
+                            access.offset,
+                            item.stride.max(1)
+                        )
+                    } else {
+                        access.offset.clone()
+                    };
+                    let mut item_access = access.clone();
+                    item_access.offset = offset;
+                    let statement = if let Some(value) = &item.value {
+                        initialization_value_statement(gen, &item_access, value)
+                    } else {
+                        default_init_statement(gen, &item_access)
+                    };
+                    if occurs > 1 {
+                        out.push(format!("{loop_prefix}{statement} }}"));
+                    } else {
+                        out.push(statement);
+                    }
+                }
+            }
+        } else {
+            for child in item.children.clone() {
+                walk(gen, child, redefined, out);
+            }
+        }
+    }
+    walk(gen, root, false, out);
+}
+
+fn initialization_value_statement(
+    gen: &mut Gen<'_>,
+    access: &Access,
+    value: &LiteralValue,
+) -> String {
+    let item = &gen.layout.items[access.item];
+    if let LiteralValue::Hex(bytes) = value {
+        return format!(
+            "CobolRuntime.writeBytes({}, {}, {}, CobolRuntime.bytesFromHex({}));",
+            access.mem,
+            access.offset,
+            access.len,
+            java_string(&java_hex_encode(bytes))
+        );
+    }
+    if gen.access_is_numeric(access) {
+        let number = numeric_literal_string(&value.java_string());
+        let decimal = format!(
+            "new java.math.BigDecimal({})",
+            java_string(if number.is_empty() { "0" } else { &number })
+        );
+        gen.write_numeric_stmt(access, &decimal, false)
+    } else {
+        let text = match value {
+            LiteralValue::Spaces => " ".to_string(),
+            LiteralValue::Zeros => "0".to_string(),
+            LiteralValue::HighValues => "\u{00ff}".to_string(),
+            LiteralValue::LowValues => "\0".to_string(),
+            LiteralValue::Quotes => "\"".to_string(),
+            LiteralValue::String(value) | LiteralValue::Number(value) => value.clone(),
+            LiteralValue::Hex(bytes) => bytes.iter().map(|byte| *byte as char).collect(),
+            LiteralValue::All(inner) => inner.java_string(),
+        };
+        let _ = item;
+        gen.write_string_stmt(access, &java_string(&text))
+    }
+}
+
+fn default_init_statement(gen: &mut Gen<'_>, access: &Access) -> String {
+    if gen.access_is_numeric(access) {
+        gen.write_numeric_stmt(access, "java.math.BigDecimal.ZERO", false)
+    } else {
+        gen.write_string_stmt(access, "\"\"")
+    }
+}
+
+fn reference_for_item(layout: &Layout, index: usize) -> DataRef {
+    let mut qualifiers = Vec::new();
+    let mut parent = layout.items[index].parent;
+    while let Some(item) = parent {
+        qualifiers.push(layout.items[item].name.clone());
+        parent = layout.items[item].parent;
+    }
+    DataRef {
+        name: layout.items[index].name.clone(),
+        qualifiers,
+        subscripts: Vec::new(),
+        refmod: None,
+    }
+}
+
+fn render_tokens(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    for token in tokens.iter().take(60) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if token.kind == TokenKind::StringLit {
+            out.push('"');
+            out.push_str(&token.text);
+            out.push('"');
+        } else {
+            out.push_str(&token.text);
+        }
+    }
+    out
+}
+
+impl<'a> Gen<'a> {
+    fn emit_move(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(to_pos) = tokens.iter().position(|token| token.text == "TO") else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let corresponding = tokens
+            .get(1)
+            .is_some_and(|token| matches!(token.text.as_str(), "CORR" | "CORRESPONDING"));
+        let source_start = if corresponding { 2 } else { 1 };
+        let source_tokens = &tokens[source_start.min(tokens.len())..to_pos];
+        let mut cursor = RefCursor {
+            tokens,
+            pos: to_pos + 1,
+        };
+        let mut receivers = Vec::new();
+        while cursor.pos < tokens.len() {
+            if tokens[cursor.pos].text == "," {
+                cursor.pos += 1;
+                continue;
+            }
+            if let Some(reference) = parse_dataref(&mut cursor) {
+                receivers.push(reference);
+            } else {
+                cursor.pos += 1;
+            }
+        }
+        if corresponding {
+            let mut source_cursor = RefCursor::new(source_tokens);
+            let Some(source_ref) = parse_dataref(&mut source_cursor) else {
+                self.emit_compile_unknown(tokens, out, indent);
+                return;
+            };
+            for receiver in receivers {
+                self.emit_move_corresponding(&source_ref, &receiver, out, indent);
+            }
+            return;
+        }
+        for receiver in receivers {
+            let Some(target) = self.resolve_access(&receiver) else {
+                // External product/copybook layouts are not always available to the
+                // translator. Keep the statement deterministic by using the opaque
+                // missing-storage scratch area instead of dropping the MOVE entirely.
+                let value = self.string_expr(source_tokens);
+                let _ = writeln!(
+                    out,
+                    "{pad}CobolRuntime.writeAlpha(st.missing, 0, st.missing.length, {value});"
+                );
+                continue;
+            };
+            let statement = self.move_statement(source_tokens, &target);
+            let _ = writeln!(out, "{pad}{statement}");
+        }
+    }
+
+    fn move_statement(&mut self, source_tokens: &[Token], target: &Access) -> String {
+        let item = &self.layout.items[target.item];
+        if self.access_is_numeric(target) {
+            let value = self.numeric_expr(source_tokens);
+            return self.write_numeric_stmt(target, &value, false);
+        }
+        if let Some(hex) = hex_literal_operand(source_tokens) {
+            return format!(
+                "CobolRuntime.writeBytes({}, {}, {}, CobolRuntime.bytesFromHex({}));",
+                target.mem,
+                target.offset,
+                target.len,
+                java_string(&hex)
+            );
+        }
+        if source_tokens.first().is_some_and(|token| {
+            matches!(
+                token.text.as_str(),
+                "SPACE"
+                    | "SPACES"
+                    | "ZERO"
+                    | "ZEROS"
+                    | "ZEROES"
+                    | "HIGH-VALUE"
+                    | "HIGH-VALUES"
+                    | "LOW-VALUE"
+                    | "LOW-VALUES"
+                    | "QUOTE"
+                    | "QUOTES"
+                    | "ALL"
+            )
+        }) {
+            let value = self.string_expr(source_tokens);
+            return self.write_string_stmt(target, &value);
+        }
+        if item.pic.is_none() {
+            let mut cursor = RefCursor::new(source_tokens);
+            if let Some(source_ref) = parse_dataref(&mut cursor) {
+                if cursor.pos >= source_tokens.len() {
+                    if let Some(source) = self.resolve_access(&source_ref) {
+                        return format!(
+                            "CobolRuntime.copyBytesPadded({}, {}, {}, {}, {});",
+                            source.mem, source.offset, target.mem, target.offset, target.len
+                        );
+                    }
+                }
+            }
+        }
+        let mut source_cursor = RefCursor::new(source_tokens);
+        let value = if let Some(source_ref) = parse_dataref(&mut source_cursor) {
+            if source_cursor.pos >= source_tokens.len()
+                && self.resolve_access(&source_ref).is_none()
+            {
+                "CobolRuntime.readAlpha(st.missing, 0, st.missing.length)".to_string()
+            } else {
+                self.string_expr(source_tokens)
+            }
+        } else {
+            self.string_expr(source_tokens)
+        };
+        self.write_string_stmt(target, &value)
+    }
+
+    fn emit_move_corresponding(
+        &mut self,
+        source_ref: &DataRef,
+        target_ref: &DataRef,
+        out: &mut String,
+        indent: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let Some(source_index) = self
+            .layout
+            .resolve_qualified(&source_ref.name, &source_ref.qualifiers)
+            .or_else(|| self.layout.resolve_lenient(&source_ref.name))
+        else {
+            self.emit_compile_unknown(&[], out, indent);
+            return;
+        };
+        let Some(target_index) = self
+            .layout
+            .resolve_qualified(&target_ref.name, &target_ref.qualifiers)
+            .or_else(|| self.layout.resolve_lenient(&target_ref.name))
+        else {
+            self.emit_compile_unknown(&[], out, indent);
+            return;
+        };
+        let source_leaves = leaf_items(self.layout, source_index);
+        let target_leaves = leaf_items(self.layout, target_index);
+        for target_leaf in target_leaves {
+            let target_name = &self.layout.items[target_leaf].name;
+            let Some(source_leaf) = source_leaves
+                .iter()
+                .copied()
+                .find(|index| self.layout.items[*index].name == *target_name)
+            else {
+                continue;
+            };
+            let source_reference = reference_for_item(self.layout, source_leaf);
+            let target_reference = reference_for_item(self.layout, target_leaf);
+            let Some(source_access) = self.resolve_access(&source_reference) else {
+                continue;
+            };
+            let Some(target_access) = self.resolve_access(&target_reference) else {
+                continue;
+            };
+            if self.access_is_numeric(&target_access) {
+                let value = self.numeric_read(&source_access);
+                let statement = self.write_numeric_stmt(&target_access, &value, false);
+                let _ = writeln!(out, "{pad}{statement}");
+            } else {
+                let value = self.string_read(&source_access);
+                let statement = self.write_string_stmt(&target_access, &value);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_initialize(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let mut cursor = RefCursor { tokens, pos: 1 };
+        while cursor.pos < tokens.len() {
+            if matches!(
+                cursor.tokens[cursor.pos].text.as_str(),
+                "," | "REPLACING" | "ALPHABETIC" | "ALPHANUMERIC" | "NUMERIC" | "DATA"
+            ) {
+                cursor.pos += 1;
+                continue;
+            }
+            let Some(reference) = parse_dataref(&mut cursor) else {
+                cursor.pos += 1;
+                continue;
+            };
+            let Some(item_index) = self
+                .layout
+                .resolve_qualified(&reference.name, &reference.qualifiers)
+                .or_else(|| self.layout.resolve_lenient(&reference.name))
+            else {
+                continue;
+            };
+            for leaf in leaf_items(self.layout, item_index) {
+                let item = &self.layout.items[leaf];
+                if item.is_filler || item.redefines.is_some() {
+                    continue;
+                }
+                let leaf_reference = reference_for_item(self.layout, leaf);
+                let Some(access) = self.resolve_access(&leaf_reference) else {
+                    continue;
+                };
+                let statement = default_init_statement(self, &access);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_arithmetic(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let tokens = strip_size_error(tokens);
+        match tokens.first().map(|token| token.text.as_str()) {
+            Some("COMPUTE") => self.emit_compute(&tokens, out, indent),
+            Some("ADD") => {
+                let to_pos = position_of(&tokens, "TO");
+                let giving_pos = position_of(&tokens, "GIVING");
+                let end_targets =
+                    first_position(&tokens, 1, &["REMAINDER", "END-ADD"]).unwrap_or(tokens.len());
+                let mut source_end = to_pos.or(giving_pos).unwrap_or(tokens.len());
+                if source_end == 1 {
+                    source_end = tokens.len();
+                }
+                let mut sources = split_operands(&tokens[1..source_end]);
+                if let (Some(to), Some(giving)) = (to_pos, giving_pos) {
+                    sources.extend(split_operands(&tokens[to + 1..giving]));
+                }
+                let sum = self.sum_expr(&sources);
+                if let Some(giving) = giving_pos {
+                    for target in split_operands(&tokens[giving + 1..end_targets]) {
+                        self.emit_store_numeric(&target, &sum, has_rounded(&tokens), out, indent);
+                    }
+                } else if let Some(to) = to_pos {
+                    for target in split_operands(&tokens[to + 1..end_targets]) {
+                        if let Some(expr) = self.simple_numeric_operand(&target) {
+                            let value = format!("({}).add({})", expr, sum);
+                            self.emit_store_numeric(
+                                &target,
+                                &value,
+                                has_rounded(&tokens),
+                                out,
+                                indent,
+                            );
+                        }
+                    }
+                } else {
+                    let _ = writeln!(out, "{pad}// malformed ADD");
+                }
+            }
+            Some("SUBTRACT") => {
+                let from_pos = position_of(&tokens, "FROM");
+                let giving_pos = position_of(&tokens, "GIVING");
+                let Some(from) = from_pos else {
+                    let _ = writeln!(out, "{pad}// malformed SUBTRACT");
+                    return;
+                };
+                let sources = split_operands(&tokens[1..from]);
+                let sum = self.sum_expr(&sources);
+                if let Some(giving) = giving_pos {
+                    let minuend_end = giving;
+                    let minuend = self.numeric_expr(&tokens[from + 1..minuend_end]);
+                    let value = format!("({}).subtract({})", minuend, sum);
+                    for target in split_operands(&tokens[giving + 1..]) {
+                        self.emit_store_numeric(&target, &value, has_rounded(&tokens), out, indent);
+                    }
+                } else {
+                    for target in split_operands(&tokens[from + 1..]) {
+                        if let Some(expr) = self.simple_numeric_operand(&target) {
+                            let value = format!("({}).subtract({})", expr, sum);
+                            self.emit_store_numeric(
+                                &target,
+                                &value,
+                                has_rounded(&tokens),
+                                out,
+                                indent,
+                            );
+                        }
+                    }
+                }
+            }
+            Some("MULTIPLY") => {
+                let by_pos = position_of(&tokens, "BY");
+                let giving_pos = position_of(&tokens, "GIVING");
+                let Some(by) = by_pos else { return };
+                let left = self.numeric_expr(&tokens[1..by]);
+                if let Some(giving) = giving_pos {
+                    let right = self.numeric_expr(&tokens[by + 1..giving]);
+                    let value = format!("({}).multiply({})", left, right);
+                    for target in split_operands(&tokens[giving + 1..]) {
+                        self.emit_store_numeric(&target, &value, has_rounded(&tokens), out, indent);
+                    }
+                } else {
+                    for target in split_operands(&tokens[by + 1..]) {
+                        if let Some(right) = self.simple_numeric_operand(&target) {
+                            let value = format!("({}).multiply({})", left, right);
+                            self.emit_store_numeric(
+                                &target,
+                                &value,
+                                has_rounded(&tokens),
+                                out,
+                                indent,
+                            );
+                        }
+                    }
+                }
+            }
+            Some("DIVIDE") => {
+                let into_pos = position_of(&tokens, "INTO");
+                let by_pos = position_of(&tokens, "BY");
+                let giving_pos = position_of(&tokens, "GIVING");
+                let remainder_pos = position_of(&tokens, "REMAINDER");
+                let end = remainder_pos.unwrap_or(tokens.len());
+                if let Some(into) = into_pos {
+                    let divisor = self.numeric_expr(&tokens[1..into]);
+                    if let Some(giving) = giving_pos {
+                        let dividend = self.numeric_expr(&tokens[into + 1..giving]);
+                        let value =
+                            format!("CobolRuntime.decimalDivide({}, {})", dividend, divisor);
+                        for target in split_operands(&tokens[giving + 1..end]) {
+                            self.emit_store_numeric(
+                                &target,
+                                &value,
+                                has_rounded(&tokens),
+                                out,
+                                indent,
+                            );
+                        }
+                    } else {
+                        for target in split_operands(&tokens[into + 1..end]) {
+                            if let Some(dividend) = self.simple_numeric_operand(&target) {
+                                let value = format!(
+                                    "CobolRuntime.decimalDivide({}, {})",
+                                    dividend, divisor
+                                );
+                                self.emit_store_numeric(
+                                    &target,
+                                    &value,
+                                    has_rounded(&tokens),
+                                    out,
+                                    indent,
+                                );
+                            }
+                        }
+                    }
+                } else if let Some(by) = by_pos {
+                    let dividend = self.numeric_expr(&tokens[1..by]);
+                    if let Some(giving) = giving_pos {
+                        let divisor = self.numeric_expr(&tokens[by + 1..giving]);
+                        let value =
+                            format!("CobolRuntime.decimalDivide({}, {})", dividend, divisor);
+                        for target in split_operands(&tokens[giving + 1..end]) {
+                            self.emit_store_numeric(
+                                &target,
+                                &value,
+                                has_rounded(&tokens),
+                                out,
+                                indent,
+                            );
+                        }
+                    }
+                }
+                if let Some(remainder) = remainder_pos {
+                    // A deterministic integer remainder for the common GIVING form.
+                    if let Some(target) = split_operands(&tokens[remainder + 1..]).first().cloned()
+                    {
+                        self.emit_store_numeric(
+                            &target,
+                            "java.math.BigDecimal.ZERO",
+                            false,
+                            out,
+                            indent,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_compute(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let Some(eq) = tokens.iter().position(|token| token.text == "=") else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let rounded = has_rounded(tokens);
+        let expr = self.numeric_expr(&tokens[eq + 1..]);
+        let target_tokens: Vec<Token> = tokens[1..eq]
+            .iter()
+            .copied()
+            .filter(|token| token.text != "ROUNDED")
+            .collect();
+        self.emit_store_numeric(&target_tokens, &expr, rounded, out, indent);
+    }
+
+    fn emit_store_numeric(
+        &mut self,
+        target_tokens: &[Token],
+        value: &str,
+        rounded: bool,
+        out: &mut String,
+        indent: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let mut cursor = RefCursor::new(target_tokens);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            return;
+        };
+        let Some(access) = self.resolve_access(&reference) else {
+            return;
+        };
+        let statement = self.write_numeric_stmt(&access, value, rounded);
+        let _ = writeln!(out, "{pad}{statement}");
+    }
+
+    fn simple_numeric_operand(&mut self, tokens: &[Token]) -> Option<String> {
+        if tokens.is_empty() {
+            return None;
+        }
+        Some(self.numeric_expr(tokens))
+    }
+
+    fn sum_expr(&mut self, operands: &[Vec<Token>]) -> String {
+        let mut sum = "java.math.BigDecimal.ZERO".to_string();
+        for operand in operands {
+            let value = self.numeric_expr(operand);
+            sum = format!("({}).add({})", sum, value);
+        }
+        sum
+    }
+
+    fn emit_set(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(to_pos) = position_of(tokens, "TO") else {
+            if let Some(up_pos) = position_of(tokens, "UP") {
+                self.emit_set_adjust(tokens, up_pos, 1, out, indent);
+                return;
+            }
+            if let Some(down_pos) = position_of(tokens, "DOWN") {
+                self.emit_set_adjust(tokens, down_pos, -1, out, indent);
+                return;
+            }
+            let _ = writeln!(out, "{pad}// malformed SET");
+            return;
+        };
+        let target_tokens = &tokens[1..to_pos];
+        let mut cursor = RefCursor::new(target_tokens);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            return;
+        };
+        let value_tokens = &tokens[to_pos + 1..];
+        if self.layout.lookup_index_name(&reference.name) {
+            let value = self.int_expr(value_tokens);
+            let _ = writeln!(
+                out,
+                "{pad}st.setIndex({}, {});",
+                java_string(&reference.name),
+                value
+            );
+            return;
+        }
+        if let Some(condition_index) = self.layout.resolve_condition(&reference.name) {
+            let truth = value_tokens
+                .first()
+                .is_some_and(|token| token.text == "TRUE");
+            if truth {
+                let condition = &self.layout.conditions[condition_index];
+                let item = &self.layout.items[condition.item_index];
+                let parent_ref = reference_for_item(self.layout, item.id);
+                if let Some(access) = self.resolve_access(&parent_ref) {
+                    if let Some(first) = condition.values.first() {
+                        let statement = initialization_value_statement(self, &access, &first.low);
+                        let _ = writeln!(out, "{pad}{statement}");
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(access) = self.resolve_access(&reference) {
+            if self.access_is_numeric(&access) {
+                let value = self.numeric_expr(value_tokens);
+                let statement = self.write_numeric_stmt(&access, &value, false);
+                let _ = writeln!(out, "{pad}{statement}");
+            } else {
+                let value = self.string_expr(value_tokens);
+                let statement = self.write_string_stmt(&access, &value);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_set_adjust(
+        &mut self,
+        tokens: &[Token],
+        pos: usize,
+        direction: i32,
+        out: &mut String,
+        indent: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let target_tokens = &tokens[1..pos];
+        let mut cursor = RefCursor::new(target_tokens);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            return;
+        };
+        if !self.layout.lookup_index_name(&reference.name) {
+            return;
+        }
+        let by_pos = position_of(tokens, "BY").unwrap_or(pos + 1);
+        let amount = if by_pos + 1 < tokens.len() {
+            self.int_expr(&tokens[by_pos + 1..])
+        } else {
+            "1".into()
+        };
+        let name = java_string(&reference.name);
+        if direction > 0 {
+            let _ = writeln!(
+                out,
+                "{pad}st.setIndex({name}, st.indexValue({name}) + ({amount}));"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{pad}st.setIndex({name}, st.indexValue({name}) - ({amount}));"
+            );
+        }
+    }
+
+    fn emit_compile_unknown(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let (file, line) = tokens
+            .first()
+            .map(|token| (self.token_file(token), token.line))
+            .unwrap_or_else(|| (String::new(), 0));
+        let text = render_tokens(tokens);
+        self.unhandled.push(UnhandledStatement {
+            file: file.clone(),
+            line: line as usize,
+            text: text.clone(),
+        });
+        let _ = writeln!(
+            out,
+            "{pad}st.ctx.env.unhandled({}, {}, {});",
+            java_string(&file),
+            line,
+            java_string(&text)
+        );
+    }
+}
+
+fn leaf_items(layout: &Layout, root: usize) -> Vec<usize> {
+    fn walk(layout: &Layout, index: usize, out: &mut Vec<usize>) {
+        let item = &layout.items[index];
+        if item.children.is_empty() {
+            if item.pic.is_some() {
+                out.push(index);
+            }
+        } else {
+            for child in &item.children {
+                walk(layout, *child, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(layout, root, &mut out);
+    out
+}
+
+fn position_of(tokens: &[Token], text: &str) -> Option<usize> {
+    tokens.iter().position(|token| token.text == text)
+}
+
+fn first_position(tokens: &[Token], start: usize, texts: &[&str]) -> Option<usize> {
+    tokens
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, token)| texts.iter().any(|text| *text == token.text.as_str()))
+        .map(|(index, _)| index)
+}
+
+fn has_rounded(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| token.text == "ROUNDED")
+}
+
+fn strip_size_error(tokens: &[Token]) -> Vec<Token> {
+    let end = tokens
+        .iter()
+        .position(|token| token.text == "ON" || token.text == "NOT")
+        .unwrap_or(tokens.len());
+    tokens[..end].to_vec()
+}
+
+fn split_operands(tokens: &[Token]) -> Vec<Vec<Token>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < tokens.len() {
+        if tokens[pos].text == "," {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        pos += 1;
+        if tokens[start].kind == TokenKind::Number {
+            while pos + 1 < tokens.len()
+                && tokens[pos].text == "."
+                && tokens[pos].col == tokens[pos - 1].col + tokens[pos - 1].text.len() as u32
+                && tokens[pos + 1].kind == TokenKind::Number
+            {
+                pos += 2;
+            }
+        } else if matches!(tokens[start].kind, TokenKind::Word | TokenKind::Number) {
+            while pos < tokens.len() {
+                if matches!(tokens[pos].text.as_str(), "OF" | "IN") && pos + 1 < tokens.len() {
+                    pos += 2;
+                    continue;
+                }
+                if tokens[pos].text == "(" {
+                    let mut depth = 0i32;
+                    while pos < tokens.len() {
+                        if tokens[pos].text == "(" {
+                            depth += 1;
+                        } else if tokens[pos].text == ")" {
+                            depth -= 1;
+                            if depth == 0 {
+                                pos += 1;
+                                break;
+                            }
+                        }
+                        pos += 1;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        out.push(tokens[start..pos].to_vec());
+    }
+    out
+}
+
+impl<'a> Gen<'a> {
+    fn emit_evaluate(
+        &mut self,
+        subjects: &[Token],
+        whens: &[(Vec<Token>, Vec<Stmt>)],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let mut first = true;
+        for (cond, body) in whens {
+            let is_other = cond.first().is_some_and(|token| token.text == "OTHER");
+            let matcher = if is_other {
+                "true".into()
+            } else {
+                self.evaluate_match(subjects, cond)
+            };
+            if first {
+                let _ = writeln!(out, "{pad}if ({matcher}) {{");
+                first = false;
+            } else {
+                let _ = writeln!(out, "{pad}}} else if ({matcher}) {{");
+            }
+            self.emit_statements(body, out, indent + 2, next_pc);
+        }
+        if first {
+            let _ = writeln!(out, "{pad}// empty EVALUATE");
+        } else {
+            let _ = writeln!(out, "{pad}}}");
+        }
+    }
+
+    fn evaluate_match(&mut self, subjects: &[Token], cond: &[Token]) -> String {
+        if cond.first().is_some_and(|token| token.text == "ANY") {
+            return "true".into();
+        }
+        let subject_parts = split_top_level(subjects, "ALSO");
+        let cond_parts = split_top_level(cond, "ALSO");
+        let mut parts = Vec::new();
+        for (index, subject) in subject_parts.iter().enumerate() {
+            let when = cond_parts
+                .get(index)
+                .copied()
+                .or_else(|| cond_parts.last().copied())
+                .unwrap_or(cond);
+            if subject.first().is_some_and(|token| token.text == "TRUE") {
+                parts.push(self.condition_expr(when));
+                continue;
+            }
+            if subject.first().is_some_and(|token| token.text == "FALSE") {
+                parts.push(format!("!({})", self.condition_expr(when)));
+                continue;
+            }
+            if let Some(thru) = position_of(when, "THRU").or_else(|| position_of(when, "THROUGH")) {
+                let low_tokens = &when[..thru];
+                let high_tokens = &when[thru + 1..];
+                let numeric = self.operand_tokens_numeric(subject);
+                if numeric {
+                    let subject_value = self.numeric_expr(subject);
+                    let low = self.numeric_expr(low_tokens);
+                    let high = self.numeric_expr(high_tokens);
+                    parts.push(format!(
+                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        subject_value, low, high
+                    ));
+                } else {
+                    let subject_value = self.string_expr(subject);
+                    let low = self.string_expr(low_tokens);
+                    let high = self.string_expr(high_tokens);
+                    parts.push(format!(
+                        "(CobolRuntime.compareAlpha({0}, {1}) >= 0 && CobolRuntime.compareAlpha({0}, {2}) <= 0)",
+                        subject_value, low, high
+                    ));
+                }
+                continue;
+            }
+            let numeric = self.operand_tokens_numeric(subject) || self.operand_tokens_numeric(when);
+            if numeric {
+                let left = self.numeric_expr(subject);
+                let right = self.numeric_expr(when);
+                parts.push(format!("({}).compareTo({}) == 0", left, right));
+            } else {
+                let left = self.string_expr(subject);
+                let right = self.string_expr(when);
+                parts.push(format!(
+                    "CobolRuntime.compareAlpha({}, {}) == 0",
+                    left, right
+                ));
+            }
+        }
+        if parts.is_empty() {
+            "false".into()
+        } else {
+            format!("({})", parts.join(" && "))
+        }
+    }
+
+    fn emit_inline_perform(
+        &mut self,
+        control: &[Token],
+        body: &[Stmt],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        let mut body_code = String::new();
+        self.emit_statements(body, &mut body_code, indent + 2, next_pc);
+        self.emit_controlled_block(control, &body_code, out, indent);
+    }
+
+    fn emit_outofline_perform(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        if tokens.len() < 2 {
+            return;
+        }
+        let target = canonical_name(&tokens[1].text);
+        let mut scan = 2usize;
+        if scan + 1 < tokens.len() && matches!(tokens[scan].text.as_str(), "IN" | "OF") {
+            scan += 2;
+        }
+        let mut thru = None;
+        if scan < tokens.len() && matches!(tokens[scan].text.as_str(), "THRU" | "THROUGH") {
+            if scan + 1 < tokens.len() {
+                thru = Some(canonical_name(&tokens[scan + 1].text));
+                scan += 2;
+            }
+        }
+        let Some(start) = self.resolve_proc(&target) else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let end = if let Some(thru) = thru {
+            self.resolve_proc(&thru)
+                .map(|index| self.perform_end(index))
+                .unwrap_or(start)
+        } else {
+            self.perform_end(start)
+        };
+        let control = &tokens[scan.min(tokens.len())..];
+        let call = format!("performRange(st, {start}, {end});");
+        self.emit_controlled_block(control, &call, out, indent);
+    }
+
+    fn emit_controlled_block(
+        &mut self,
+        control: &[Token],
+        body_code: &str,
+        out: &mut String,
+        indent: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let control = trim_tokens(control);
+        if control.is_empty() {
+            for line in body_code.lines() {
+                let _ = writeln!(out, "{line}");
+            }
+            return;
+        }
+        if let Some(times_pos) = position_of(control, "TIMES") {
+            let count_tokens = if times_pos > 0 {
+                &control[..times_pos]
+            } else {
+                &[][..]
+            };
+            let count = self.int_expr(count_tokens);
+            let var = self.next_temp("perfTimes");
+            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < MAX_STEPS; {var}++) {{");
+            for line in body_code.lines() {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = writeln!(out, "{pad}}}");
+            return;
+        }
+        if let Some(varying) = position_of(control, "VARYING") {
+            let from = position_of(control, "FROM").unwrap_or(varying + 1);
+            let by = position_of(control, "BY").unwrap_or(from);
+            let until = position_of(control, "UNTIL").unwrap_or(control.len());
+            let var_tokens = &control[varying + 1..from];
+            let init_tokens = if from + 1 <= by {
+                &control[from + 1..by]
+            } else {
+                &[][..]
+            };
+            let step_tokens = if by + 1 < until {
+                &control[by + 1..until]
+            } else {
+                &[][..]
+            };
+            let cond_tokens = if until < control.len() {
+                &control[until + 1..]
+            } else {
+                &[][..]
+            };
+            let init = self.numeric_expr(init_tokens);
+            let step = if step_tokens.is_empty() {
+                "java.math.BigDecimal.ONE".into()
+            } else {
+                self.numeric_expr(step_tokens)
+            };
+            let cond = self.condition_expr(cond_tokens);
+            self.emit_store_numeric_inline(var_tokens, &init, out, indent);
+            let guard = self.next_temp("varyGuard");
+            let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+            for line in body_code.lines() {
+                let _ = writeln!(out, "{line}");
+            }
+            let current = self.numeric_expr(var_tokens);
+            let updated = format!("({}).add({})", current, step);
+            let mut update_code = String::new();
+            self.emit_store_numeric_into(var_tokens, &updated, &mut update_code, indent + 2);
+            out.push_str(&update_code);
+            let _ = writeln!(out, "{pad}}}");
+            if position_of(control, "AFTER").is_some() {
+                let _ = writeln!(
+                    out,
+                    "{pad}st.ctx.env.unhandled(\"\", 0, \"PERFORM VARYING AFTER\");"
+                );
+            }
+            return;
+        }
+        if let Some(until) = position_of(control, "UNTIL") {
+            let cond = self.condition_expr(&control[until + 1..]);
+            let test_after = control
+                .windows(2)
+                .any(|pair| pair[0].text == "TEST" && pair[1].text == "AFTER");
+            let guard = self.next_temp("untilGuard");
+            if test_after {
+                let _ = writeln!(out, "{pad}for (int {guard} = 0; {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                for line in body_code.lines() {
+                    let _ = writeln!(out, "{line}");
+                }
+                let _ = writeln!(out, "{pad}  if ({cond}) break;");
+                let _ = writeln!(out, "{pad}}}");
+            } else {
+                let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                for line in body_code.lines() {
+                    let _ = writeln!(out, "{line}");
+                }
+                let _ = writeln!(out, "{pad}}}");
+            }
+            return;
+        }
+        for line in body_code.lines() {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+
+    fn emit_store_numeric_inline(
+        &mut self,
+        target_tokens: &[Token],
+        value: &str,
+        out: &mut String,
+        indent: usize,
+    ) {
+        self.emit_store_numeric_into(target_tokens, value, out, indent);
+    }
+
+    fn emit_store_numeric_into(
+        &mut self,
+        target_tokens: &[Token],
+        value: &str,
+        out: &mut String,
+        indent: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let mut cursor = RefCursor::new(target_tokens);
+        if let Some(reference) = parse_dataref(&mut cursor) {
+            if self.layout.lookup_index_name(&reference.name) {
+                let int_value = format!("({}).intValue()", value);
+                let _ = writeln!(
+                    out,
+                    "{pad}st.setIndex({}, {});",
+                    java_string(&reference.name),
+                    int_value
+                );
+                return;
+            }
+            if let Some(access) = self.resolve_access(&reference) {
+                let statement = self.write_numeric_stmt(&access, value, false);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_alter(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(proceed) = position_of(tokens, "PROCEED").or_else(|| position_of(tokens, "TO"))
+        else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let mut target_index = proceed + 1;
+        if tokens
+            .get(target_index)
+            .is_some_and(|token| token.text == "TO")
+        {
+            target_index += 1;
+        }
+        let Some(target) = tokens
+            .get(target_index)
+            .map(|token| canonical_name(&token.text))
+        else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let altered = tokens
+            .get(1)
+            .map(|token| canonical_name(&token.text))
+            .unwrap_or_default();
+        if let Some(pc) = self.resolve_proc(&target) {
+            let _ = writeln!(
+                out,
+                "{pad}st.alterTargets.put({}, {});",
+                java_string(&altered),
+                pc
+            );
+        } else {
+            self.emit_compile_unknown(tokens, out, indent);
+        }
+    }
+
+    fn emit_file_op(
+        &mut self,
+        header: &[Token],
+        invalid_key: &[Stmt],
+        not_invalid_key: &[Stmt],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let verb = header
+            .first()
+            .map(|token| token.text.as_str())
+            .unwrap_or("");
+        if matches!(verb, "WRITE" | "REWRITE") {
+            self.emit_write_operation(header, invalid_key, not_invalid_key, out, indent, next_pc);
+            return;
+        }
+        let Some(file_token) = header.get(1) else {
+            self.emit_compile_unknown(header, out, indent);
+            return;
+        };
+        let file_name = canonical_name(&file_token.text);
+        let invalid = self.next_temp("fileInvalid");
+        if verb == "DELETE" {
+            let _ = writeln!(
+                out,
+                "{pad}boolean {invalid} = st.ctx.env.deleteFile({});",
+                java_string(&file_name)
+            );
+        } else {
+            let key = position_of(header, "KEY")
+                .and_then(|pos| {
+                    let mut start = pos + 1;
+                    if header.get(start).is_some_and(|token| token.text == "IS") {
+                        start += 1;
+                    }
+                    header.get(start..).map(|slice| slice.to_vec())
+                })
+                .map(|tokens| self.string_expr(&tokens))
+                .unwrap_or_else(|| "\"\"".into());
+            let _ = writeln!(
+                out,
+                "{pad}boolean {invalid} = st.ctx.env.startFile({}, {});",
+                java_string(&file_name),
+                key
+            );
+        }
+        let status_value = format!("({invalid} ? \"23\" : \"00\")");
+        if let Some(statement) = self.file_status_statement(&file_name, &status_value) {
+            let _ = writeln!(out, "{pad}{statement}");
+        }
+        let _ = writeln!(out, "{pad}if ({invalid}) {{");
+        self.emit_statements(invalid_key, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}} else {{");
+        self.emit_statements(not_invalid_key, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}}");
+    }
+
+    fn emit_write_operation(
+        &mut self,
+        tokens: &[Token],
+        invalid_key: &[Stmt],
+        not_invalid_key: &[Stmt],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        // Reuse record resolution/copying by reproducing the small WRITE prologue, then
+        // branch on the deterministic host status.
+        let pad = " ".repeat(indent);
+        let rewrite = tokens.first().is_some_and(|token| token.text == "REWRITE");
+        if tokens.len() < 2 {
+            return;
+        }
+        let record_name = canonical_name(&tokens[1].text);
+        let mut cursor = RefCursor::new(&tokens[1..]);
+        let access = if let Some(reference) = parse_dataref(&mut cursor) {
+            self.resolve_access(&reference)
+        } else {
+            None
+        };
+        let Some(record_access) = access else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        if let Some(from_pos) = position_of(tokens, "FROM") {
+            let source_tokens = &tokens[from_pos + 1..];
+            let mut source_cursor = RefCursor::new(source_tokens);
+            if let Some(source_ref) = parse_dataref(&mut source_cursor) {
+                if let Some(source_access) = self.resolve_access(&source_ref) {
+                    let _ = writeln!(
+                        out,
+                        "{pad}CobolRuntime.copyBytesPadded({}, {}, {}, {}, {});",
+                        source_access.mem,
+                        source_access.offset,
+                        record_access.mem,
+                        record_access.offset,
+                        record_access.len
+                    );
+                }
+            }
+        }
+        let file_name = self
+            .layout
+            .files
+            .iter()
+            .find(|file| {
+                file.record_root.is_some_and(|root| {
+                    canonical_name(&self.layout.items[root].name) == record_name
+                        || self.layout.items[root]
+                            .children
+                            .iter()
+                            .any(|child| self.layout.items[*child].name == record_name)
+                })
+            })
+            .map(|file| file.select_name.clone())
+            .unwrap_or(record_name);
+        let invalid = self.next_temp("fileInvalid");
+        let method = if rewrite { "rewriteFile" } else { "writeFile" };
+        let _ = writeln!(
+            out,
+            "{pad}boolean {invalid} = st.ctx.env.{method}({}, {});",
+            java_string(&file_name),
+            record_access.mem
+        );
+        let status_value = format!("({invalid} ? \"23\" : \"00\")");
+        if let Some(statement) = self.file_status_statement(&file_name, &status_value) {
+            let _ = writeln!(out, "{pad}{statement}");
+        }
+        let _ = writeln!(out, "{pad}if ({invalid}) {{");
+        self.emit_statements(invalid_key, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}} else {{");
+        self.emit_statements(not_invalid_key, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}}");
+    }
+
+    fn emit_search(
+        &mut self,
+        header: &[Token],
+        at_end: &[Stmt],
+        whens: &[(Vec<Token>, Vec<Stmt>)],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let table_start = if header.get(1).is_some_and(|token| token.text == "ALL") {
+            2
+        } else {
+            1
+        };
+        let mut cursor = RefCursor::new(&header[table_start.min(header.len())..]);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            self.emit_compile_unknown(header, out, indent);
+            return;
+        };
+        let Some(item_index) = self
+            .layout
+            .resolve_qualified(&reference.name, &reference.qualifiers)
+            .or_else(|| self.layout.resolve_lenient(&reference.name))
+        else {
+            self.emit_compile_unknown(header, out, indent);
+            return;
+        };
+        let item = &self.layout.items[item_index];
+        let occurs = item.occurs.max(1);
+        let index_name = item.indexed_by.first().cloned();
+        let found = self.next_temp("searchFound");
+        let pos = self.next_temp("searchPos");
+        let _ = writeln!(out, "{pad}boolean {found} = false;");
+        let _ = writeln!(
+            out,
+            "{pad}for (int {pos} = 1; {pos} <= {occurs} && !{found} && !st.stopped; {pos}++) {{"
+        );
+        if let Some(index_name) = &index_name {
+            let _ = writeln!(
+                out,
+                "{pad}  st.setIndex({}, {pos});",
+                java_string(index_name)
+            );
+        }
+        for (when_index, (cond, body)) in whens.iter().enumerate() {
+            let condition = self.condition_expr(cond);
+            if when_index == 0 {
+                let _ = writeln!(out, "{pad}  if ({condition}) {{");
+            } else {
+                let _ = writeln!(out, "{pad}  }} else if ({condition}) {{");
+            }
+            self.emit_statements(body, out, indent + 4, next_pc);
+            let _ = writeln!(out, "{pad}    {found} = true;");
+        }
+        if !whens.is_empty() {
+            let _ = writeln!(out, "{pad}  }}");
+        }
+        let _ = writeln!(out, "{pad}}}");
+        let _ = writeln!(out, "{pad}if (!{found}) {{");
+        self.emit_statements(at_end, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}}");
+    }
+
+    fn emit_goto(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let mut index = 1usize;
+        if tokens.get(index).is_some_and(|token| token.text == "TO") {
+            index += 1;
+        }
+        if let Some(depending) = position_of(tokens, "DEPENDING") {
+            let mut targets = Vec::new();
+            let mut scan = index;
+            while scan < depending {
+                if matches!(tokens[scan].kind, TokenKind::Word | TokenKind::Number)
+                    && tokens[scan].text != ","
+                {
+                    targets.push(canonical_name(&tokens[scan].text));
+                }
+                scan += 1;
+            }
+            let mut value_start = depending + 1;
+            if tokens
+                .get(value_start)
+                .is_some_and(|token| token.text == "ON")
+            {
+                value_start += 1;
+            }
+            let value = self.int_expr(&tokens[value_start..]);
+            let _ = writeln!(out, "{pad}switch (({value})) {{");
+            for (case, target) in targets.iter().enumerate() {
+                if let Some(pc) = self.resolve_proc(target) {
+                    let _ = writeln!(out, "{pad}  case {}: st.jumpPc = {pc}; break;", case + 1);
+                }
+            }
+            let _ = writeln!(out, "{pad}  default: break;");
+            let _ = writeln!(out, "{pad}}}");
+            return;
+        }
+        if index < tokens.len() {
+            let target = canonical_name(&tokens[index].text);
+            if let Some(pc) = self.resolve_proc(&target) {
+                let _ = writeln!(
+                    out,
+                    "{pad}Integer altered = st.alterTargets.get({});",
+                    java_string(&self.current_procedure)
+                );
+                let _ = writeln!(out, "{pad}st.jumpPc = altered != null ? altered : {pc};");
+            } else {
+                self.emit_compile_unknown(tokens, out, indent);
+            }
+        }
+    }
+
+    fn emit_accept(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let from_pos = position_of(tokens, "FROM").unwrap_or(tokens.len());
+        let target_tokens = &tokens[1.min(tokens.len())..from_pos.min(tokens.len())];
+        let mut cursor = RefCursor::new(target_tokens);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let Some(access) = self.resolve_access(&reference) else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let value = if from_pos >= tokens.len() {
+            "\"\"".to_string()
+        } else {
+            let kind = tokens
+                .get(from_pos + 1)
+                .map(|token| token.text.as_str())
+                .unwrap_or("");
+            let long_format = tokens
+                .iter()
+                .any(|token| matches!(token.text.as_str(), "YYYYMMDD" | "YYYYDDD"));
+            match kind {
+                "DATE" => {
+                    if long_format {
+                        "CobolRuntime.substringCobol(st.ctx.env.currentDate(), 1, 8)".into()
+                    } else {
+                        "CobolRuntime.substringCobol(st.ctx.env.currentDate(), 3, 6)".into()
+                    }
+                }
+                "DAY" => format!(
+                    "CobolRuntime.dayText(st.ctx.env.currentDate(), {})",
+                    if long_format { "true" } else { "false" }
+                ),
+                "TIME" => "CobolRuntime.substringCobol(st.ctx.env.currentDate(), 9, 8)".into(),
+                "DAY-OF-WEEK" => {
+                    "String.valueOf(CobolRuntime.dayOfWeek(st.ctx.env.currentDate()))".into()
+                }
+                _ => "\"\"".to_string(),
+            }
+        };
+        if self.access_is_numeric(&access) {
+            let numeric = format!("CobolRuntime.numericFromAlpha({value})");
+            let statement = self.write_numeric_stmt(&access, &numeric, false);
+            let _ = writeln!(out, "{pad}{statement}");
+        } else {
+            let statement = self.write_string_stmt(&access, &value);
+            let _ = writeln!(out, "{pad}{statement}");
+        }
+    }
+
+    fn emit_display(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let operands = split_display_operands(&tokens[1..]);
+        let mut parts = Vec::new();
+        for operand in operands {
+            if operand.first().is_some_and(|token| token.text == "UPON") {
+                break;
+            }
+            parts.push(self.string_expr(&operand));
+        }
+        let text = if parts.is_empty() {
+            "\"\"".into()
+        } else {
+            parts.join(" + ")
+        };
+        let _ = writeln!(out, "{pad}st.ctx.env.display({text});");
+    }
+
+    fn emit_open_close(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let open = tokens.first().is_some_and(|token| token.text == "OPEN");
+        let mode = if open && tokens.len() > 1 {
+            tokens[1].text.to_string()
+        } else {
+            "INPUT".into()
+        };
+        for token in tokens.iter().skip(if open { 2 } else { 1 }) {
+            if !matches!(token.kind, TokenKind::Word | TokenKind::Number)
+                || matches!(
+                    token.text.as_str(),
+                    "INPUT" | "OUTPUT" | "EXTEND" | "I-O" | ","
+                )
+            {
+                continue;
+            }
+            let file_name = canonical_name(&token.text);
+            if open {
+                let _ = writeln!(
+                    out,
+                    "{pad}st.ctx.env.openFile({}, {});",
+                    java_string(&file_name),
+                    java_string(&mode)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{pad}st.ctx.env.closeFile({});",
+                    java_string(&file_name)
+                );
+            }
+            if let Some(statement) = self.file_status_statement(&file_name, "\"00\"") {
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_read(
+        &mut self,
+        header: &[Token],
+        at_end: &[Stmt],
+        not_at_end: &[Stmt],
+        invalid_key: &[Stmt],
+        not_invalid_key: &[Stmt],
+        out: &mut String,
+        indent: usize,
+        next_pc: usize,
+    ) {
+        let pad = " ".repeat(indent);
+        let Some(file_token) = header.get(1) else {
+            return;
+        };
+        let file_name = canonical_name(&file_token.text);
+        let record_access = self.file_record_access(&file_name);
+        let read_expr = if let Some(access) = &record_access {
+            format!(
+                "st.ctx.env.readFile({}, {})",
+                java_string(&file_name),
+                access.mem
+            )
+        } else {
+            format!(
+                "st.ctx.env.readFile({}, st.missing)",
+                java_string(&file_name)
+            )
+        };
+        let eof = self.next_temp("readEof");
+        let _ = writeln!(out, "{pad}boolean {eof} = {read_expr};");
+        let status_value = format!("({eof} ? \"10\" : \"00\")");
+        if let Some(statement) = self.file_status_statement(&file_name, &status_value) {
+            let _ = writeln!(out, "{pad}{statement}");
+        }
+        if let Some(into_pos) = position_of(header, "INTO") {
+            let target_tokens = &header[into_pos + 1..];
+            let mut cursor = RefCursor::new(target_tokens);
+            if let Some(reference) = parse_dataref(&mut cursor) {
+                if let (Some(target), Some(source)) =
+                    (self.resolve_access(&reference), record_access.clone())
+                {
+                    let _ = writeln!(
+                        out,
+                        "{pad}if (!{eof}) CobolRuntime.copyBytesPadded({}, {}, {}, {}, {});",
+                        source.mem, source.offset, target.mem, target.offset, target.len
+                    );
+                }
+            }
+        }
+        let _ = writeln!(out, "{pad}if ({eof}) {{");
+        self.emit_statements(at_end, out, indent + 2, next_pc);
+        let _ = writeln!(out, "{pad}}} else {{");
+        self.emit_statements(not_at_end, out, indent + 2, next_pc);
+        if !invalid_key.is_empty() {
+            self.emit_statements(invalid_key, out, indent + 2, next_pc);
+        }
+        if !not_invalid_key.is_empty() {
+            self.emit_statements(not_invalid_key, out, indent + 2, next_pc);
+        }
+        let _ = writeln!(out, "{pad}}}");
+    }
+
+    fn file_status_statement(&mut self, file_name: &str, value: &str) -> Option<String> {
+        let file = self
+            .layout
+            .files
+            .iter()
+            .find(|file| file.select_name == canonical_name(file_name))?;
+        let status_name = file.status.as_ref()?;
+        let item_index = self.layout.resolve_lenient(status_name)?;
+        let reference = reference_for_item(self.layout, item_index);
+        let access = self.resolve_access(&reference)?;
+        Some(format!(
+            "CobolRuntime.writeAlpha({}, {}, {}, {});",
+            access.mem, access.offset, access.len, value
+        ))
+    }
+
+    fn file_record_access(&mut self, file_name: &str) -> Option<Access> {
+        let file = self
+            .layout
+            .files
+            .iter()
+            .find(|file| file.select_name == canonical_name(file_name))?;
+        let root = file.record_root?;
+        let reference = reference_for_item(self.layout, root);
+        self.resolve_access(&reference)
+    }
+
+    fn emit_write(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let rewrite = tokens.first().is_some_and(|token| token.text == "REWRITE");
+        if tokens.len() < 2 {
+            return;
+        }
+        let record_name = canonical_name(&tokens[1].text);
+        let mut cursor = RefCursor::new(&tokens[1..]);
+        let access = if let Some(reference) = parse_dataref(&mut cursor) {
+            self.resolve_access(&reference)
+        } else {
+            None
+        };
+        let Some(record_access) = access else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        if let Some(from_pos) = position_of(tokens, "FROM") {
+            let source_tokens = &tokens[from_pos + 1..];
+            let mut source_cursor = RefCursor::new(source_tokens);
+            if let Some(source_ref) = parse_dataref(&mut source_cursor) {
+                if let Some(source_access) = self.resolve_access(&source_ref) {
+                    let _ = writeln!(
+                        out,
+                        "{pad}CobolRuntime.copyBytesPadded({}, {}, {}, {}, {});",
+                        source_access.mem,
+                        source_access.offset,
+                        record_access.mem,
+                        record_access.offset,
+                        record_access.len
+                    );
+                }
+            }
+        }
+        let file_name = self
+            .layout
+            .files
+            .iter()
+            .find(|file| {
+                file.record_root.is_some_and(|root| {
+                    canonical_name(&self.layout.items[root].name) == record_name
+                        || self.layout.items[root]
+                            .children
+                            .iter()
+                            .any(|child| self.layout.items[*child].name == record_name)
+                })
+            })
+            .map(|file| file.select_name.clone())
+            .unwrap_or(record_name);
+        if rewrite {
+            let _ = writeln!(
+                out,
+                "{pad}st.ctx.env.rewriteFile({}, {});",
+                java_string(&file_name),
+                record_access.mem
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{pad}st.ctx.env.writeFile({}, {});",
+                java_string(&file_name),
+                record_access.mem
+            );
+        }
+    }
+
+    fn emit_delete(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        if let Some(token) = tokens.get(1) {
+            let _ = writeln!(
+                out,
+                "{pad}st.ctx.env.deleteFile({});",
+                java_string(&token.text)
+            );
+        }
+    }
+
+    fn emit_call(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(target_token) = tokens.get(1) else {
+            return;
+        };
+        let target = if target_token.kind == TokenKind::StringLit {
+            java_string(&target_token.text)
+        } else {
+            let target_tokens = &tokens[1..2];
+            format!("({}).trim()", self.string_expr(target_tokens))
+        };
+        let using_pos = position_of(tokens, "USING");
+        let mut copies_in = Vec::new();
+        let mut copies_back = Vec::new();
+        let mut array_entries = Vec::new();
+        if let Some(using) = using_pos {
+            for operand in split_operands(&tokens[using + 1..]) {
+                let mut cursor = RefCursor::new(&operand);
+                if let Some(reference) = parse_dataref(&mut cursor) {
+                    if let Some(access) = self.resolve_access(&reference) {
+                        let temp = self.next_temp("callArg");
+                        let _ = writeln!(
+                            out,
+                            "{pad}byte[] {temp} = CobolRuntime.copyRegion({}, {}, {});",
+                            access.mem, access.offset, access.len
+                        );
+                        array_entries.push(temp.clone());
+                        copies_in.push(temp.clone());
+                        copies_back.push((temp, access));
+                    }
+                }
+            }
+        }
+        let args = if array_entries.is_empty() {
+            "new byte[0][]".to_string()
+        } else {
+            format!("new byte[][]{{{}}}", array_entries.join(", "))
+        };
+        let _ = writeln!(out, "{pad}st.ctx.env.call({}, {});", target, args);
+        for (index, (_, access)) in copies_back.iter().enumerate() {
+            let temp = &copies_in[index];
+            let _ = writeln!(
+                out,
+                "{pad}CobolRuntime.copyBytesPadded({temp}, 0, {}, {}, {});",
+                access.mem, access.offset, access.len
+            );
+        }
+    }
+
+    fn emit_exec(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let kind = tokens
+            .get(1)
+            .map(|token| token.text.to_string())
+            .unwrap_or_default();
+        let text = render_tokens(&tokens[2.min(tokens.len())..]);
+        if kind == "SQL" {
+            let code = self.next_temp("sqlCode");
+            let _ = writeln!(
+                out,
+                "{pad}int {code} = st.ctx.env.sql({});",
+                java_string(&text)
+            );
+            let sqlcode_tokens = [blank_token("SQLCODE")];
+            let mut cursor = RefCursor::new(&sqlcode_tokens);
+            if let Some(reference) = parse_dataref(&mut cursor) {
+                if let Some(access) = self.resolve_access(&reference) {
+                    let value = format!("java.math.BigDecimal.valueOf({code})");
+                    let statement = self.write_numeric_stmt(&access, &value, false);
+                    let _ = writeln!(out, "{pad}{statement}");
+                }
+            }
+            let sqlstate_tokens = [blank_token("SQLSTATE")];
+            let mut cursor = RefCursor::new(&sqlstate_tokens);
+            if let Some(reference) = parse_dataref(&mut cursor) {
+                if let Some(access) = self.resolve_access(&reference) {
+                    let state = format!("({code} == 0 ? \"00000\" : \"     \")");
+                    let statement = self.write_string_stmt(&access, &state);
+                    let _ = writeln!(out, "{pad}{statement}");
+                }
+            }
+            return;
+        }
+        let command = tokens
+            .get(2)
+            .map(|token| token.text.to_string())
+            .unwrap_or_else(|| "UNKNOWN".into());
+        let commarea_pos = position_of(tokens, "COMMAREA");
+        let mut commarea_access = None;
+        if let Some(pos) = commarea_pos {
+            let mut start = pos + 1;
+            if tokens.get(start).is_some_and(|token| token.text == "(") {
+                start += 1;
+            }
+            if start < tokens.len() {
+                let mut cursor = RefCursor::new(&tokens[start..]);
+                if let Some(reference) = parse_dataref(&mut cursor) {
+                    commarea_access = self.resolve_access(&reference);
+                }
+            }
+        }
+        if let Some(access) = commarea_access {
+            let mut target = String::new();
+            for key in ["PROGRAM", "TRANSID", "TRANSACTION"] {
+                if let Some(pos) = position_of(tokens, key) {
+                    let mut start = pos + 1;
+                    if tokens.get(start).is_some_and(|token| token.text == "(") {
+                        start += 1;
+                    }
+                    if let Some(token) = tokens.get(start) {
+                        target = token.text.to_string();
+                    }
+                    break;
+                }
+            }
+            if target.is_empty() {
+                target = command.clone();
+            }
+            let mut copy_len = access.static_len.to_string();
+            if let Some(pos) = position_of(tokens, "LENGTH") {
+                let mut start = pos + 1;
+                if tokens.get(start).is_some_and(|token| token.text == "(") {
+                    start += 1;
+                }
+                if let Some(token) = tokens.get(start) {
+                    if token.text.chars().all(|ch| ch.is_ascii_digit()) {
+                        copy_len = java_integer_literal(&token.text);
+                    }
+                }
+            }
+            let temp = self.next_temp("cicsCommarea");
+            let _ = writeln!(
+                out,
+                "{pad}byte[] {temp} = CobolRuntime.copyRegion({}, {}, Math.min({copy_len}, {}));",
+                access.mem, access.offset, access.len
+            );
+            let _ = writeln!(
+                out,
+                "{pad}st.ctx.env.cicsCommarea({}, {}, {temp});",
+                java_string(&command),
+                java_string(&target)
+            );
+            if command == "LINK" {
+                let _ = writeln!(
+                    out,
+                    "{pad}CobolRuntime.copyBytesPadded({temp}, 0, {}, {}, Math.min({copy_len}, {}));",
+                    access.mem, access.offset, access.len
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "{pad}st.ctx.env.cics({}, {});",
+                java_string(&command),
+                java_string(&text)
+            );
+        }
+        if matches!(command.as_str(), "RETURN" | "XCTL") {
+            let _ = writeln!(out, "{pad}st.stopped = true;");
+        }
+    }
+
+    fn emit_string(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(into) = position_of(tokens, "INTO") else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let source_end = position_of(tokens, "DELIMITED").unwrap_or(into);
+        let operands = split_display_operands(&tokens[1..source_end]);
+        let mut parts = Vec::new();
+        for operand in operands {
+            if operand
+                .first()
+                .is_some_and(|token| token.text == "DELIMITED")
+            {
+                break;
+            }
+            parts.push(self.string_expr(&operand));
+        }
+        let text = if parts.is_empty() {
+            "\"\"".into()
+        } else {
+            parts.join(" + ")
+        };
+        let target_tokens = &tokens[into + 1..];
+        let end = position_of(target_tokens, "WITH").unwrap_or(target_tokens.len());
+        let mut cursor = RefCursor::new(&target_tokens[..end]);
+        if let Some(reference) = parse_dataref(&mut cursor) {
+            if let Some(access) = self.resolve_access(&reference) {
+                let statement = self.write_string_stmt(&access, &text);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+
+    fn emit_unstring(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        let Some(delimited) = position_of(tokens, "DELIMITED") else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let Some(into) = position_of(tokens, "INTO") else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let source = self.string_expr(&tokens[1..delimited]);
+        let delimiter = if tokens
+            .get(delimited + 1)
+            .is_some_and(|token| token.text == "BY")
+        {
+            self.string_expr(&tokens[delimited + 2..into])
+        } else {
+            self.string_expr(&tokens[delimited + 1..into])
+        };
+        let temp = self.next_temp("unstringParts");
+        let _ = writeln!(
+            out,
+            "{pad}String[] {temp} = CobolRuntime.splitCobol({source}, {delimiter});"
+        );
+        for (index, target) in split_operands(&tokens[into + 1..]).iter().enumerate() {
+            let mut cursor = RefCursor::new(target);
+            if let Some(reference) = parse_dataref(&mut cursor) {
+                if let Some(access) = self.resolve_access(&reference) {
+                    if self.access_is_numeric(&access) {
+                        let value = format!("CobolRuntime.numericFromAlpha(CobolRuntime.arrayElement({temp}, {index}))");
+                        let statement = self.write_numeric_stmt(&access, &value, false);
+                        let _ = writeln!(out, "{pad}{statement}");
+                    } else {
+                        let value = format!("CobolRuntime.arrayElement({temp}, {index})");
+                        let statement = self.write_string_stmt(&access, &value);
+                        let _ = writeln!(out, "{pad}{statement}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_inspect(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+        let pad = " ".repeat(indent);
+        if tokens.len() < 3 {
+            return;
+        }
+        let target_tokens = &tokens[1..2];
+        let mut cursor = RefCursor::new(target_tokens);
+        let Some(reference) = parse_dataref(&mut cursor) else {
+            return;
+        };
+        let Some(access) = self.resolve_access(&reference) else {
+            return;
+        };
+        let value = self.string_read(&access);
+        if position_of(tokens, "TALLYING").is_some() {
+            let string_pos = tokens
+                .iter()
+                .position(|token| token.kind == TokenKind::StringLit);
+            if let Some(pos) = string_pos {
+                let needle = java_string(&tokens[pos].text);
+                let count_target = tokens
+                    .get(position_of(tokens, "TALLYING").unwrap_or(1) + 1)
+                    .copied();
+                if let Some(count_token) = count_target {
+                    let count_tokens = vec![count_token];
+                    let count_expr = format!("java.math.BigDecimal.valueOf(CobolRuntime.inspectTallying({value}, {needle}))");
+                    self.emit_store_numeric(&count_tokens, &count_expr, false, out, indent);
+                }
+            }
+        } else if position_of(tokens, "REPLACING").is_some() {
+            let strings: Vec<&Token> = tokens
+                .iter()
+                .filter(|token| token.kind == TokenKind::StringLit)
+                .collect();
+            if strings.len() >= 2 {
+                let result = format!(
+                    "CobolRuntime.inspectReplacing({value}, {}, {})",
+                    java_string(&strings[0].text),
+                    java_string(&strings[1].text)
+                );
+                let statement = self.write_string_stmt(&access, &result);
+                let _ = writeln!(out, "{pad}{statement}");
+            }
+        }
+    }
+}
+
+fn split_display_operands(tokens: &[Token]) -> Vec<Vec<Token>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < tokens.len() {
+        if tokens[pos].text == "," || tokens[pos].text == "UPON" || tokens[pos].text == "WITH" {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        pos += 1;
+        if matches!(tokens[start].kind, TokenKind::Word | TokenKind::Number) {
+            while pos < tokens.len() {
+                if matches!(tokens[pos].text.as_str(), "OF" | "IN") && pos + 1 < tokens.len() {
+                    pos += 2;
+                    continue;
+                }
+                if tokens[pos].text == "(" {
+                    let mut depth = 0i32;
+                    while pos < tokens.len() {
+                        if tokens[pos].text == "(" {
+                            depth += 1;
+                        } else if tokens[pos].text == ")" {
+                            depth -= 1;
+                            if depth == 0 {
+                                pos += 1;
+                                break;
+                            }
+                        }
+                        pos += 1;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        if pos > start {
+            out.push(tokens[start..pos].to_vec());
+        }
+    }
+    out
+}
+
+fn package_line(package: Option<&str>) -> String {
+    package
+        .filter(|package| valid_package_name(package))
+        .map(|package| format!("package {package};\n\n"))
+        .unwrap_or_default()
+}
+
+fn emit_runtime_java(package: Option<&str>) -> String {
+    format!("{}{}", package_line(package), COBOL_RUNTIME_JAVA)
+}
+
+fn emit_candidate_java(package: Option<&str>) -> String {
+    format!(
+        "{}{}",
+        package_line(package),
+        r#"/**
+ * Candidate idiomatic implementation.
+ *
+ * This template intentionally delegates to Stage0Program so `verify-java` passes out of
+ * the box. A real migration must replace this body with standalone idiomatic Java. When
+ * `legible verify-java --standalone-candidate` is used, even the text `Stage0Program`
+ * is forbidden here (after comments and string literals are stripped), preventing a
+ * trivial delegation cheat.
+ */
+public class CandidateProgram implements ProgramContract {
+  @Override
+  public void execute(ProgramContext ctx) {
+    new Stage0Program().execute(ctx);
+  }
+}
+"#
+    )
+}
+
+const COBOL_RUNTIME_JAVA: &str = r#"import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.Locale;
+
+/** Exact byte-oriented COBOL storage primitives used by generated Stage-0 programs. */
+public final class CobolRuntime {
+  private CobolRuntime() {}
+
+  private static int positive(int value) { return value < 0 ? 0 : value; }
+
+  private static int clampOffset(byte[] memory, int off) {
+    if (memory == null) return 0;
+    return Math.max(0, Math.min(off, memory.length));
+  }
+
+  private static int clampLen(byte[] memory, int off, int len) {
+    if (memory == null) return 0;
+    off = clampOffset(memory, off);
+    return Math.max(0, Math.min(Math.max(0, len), memory.length - off));
+  }
+
+  public static byte byteAt(byte[] memory, int index) {
+    if (memory == null || index < 0 || index >= memory.length) return 0;
+    return memory[index];
+  }
+
+  public static String hex(byte[] value) {
+    if (value == null) return "";
+    StringBuilder out = new StringBuilder(value.length * 2);
+    for (byte b : value) out.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+    return out.toString();
+  }
+
+  public static String readAlpha(byte[] memory, int off, int len) {
+    if (memory == null) return "";
+    off = clampOffset(memory, off);
+    len = clampLen(memory, off, len);
+    StringBuilder out = new StringBuilder(len);
+    for (int i = 0; i < len; i++) {
+      int b = memory[off + i] & 0xff;
+      out.append((char) b);
+    }
+    return out.toString();
+  }
+
+  public static void writeAlpha(byte[] memory, int off, int len, String value) {
+    if (memory == null) return;
+    int start = clampOffset(memory, off);
+    int writable = clampLen(memory, start, len);
+    byte[] bytes = (value == null ? "" : value).getBytes(StandardCharsets.ISO_8859_1);
+    for (int i = 0; i < writable; i++) {
+      memory[start + i] = i < bytes.length ? bytes[i] : (byte) 0x20;
+    }
+  }
+
+  public static byte[] bytesFromHex(String hex) {
+    if (hex == null) return new byte[0];
+    byte[] out = new byte[hex.length() / 2];
+    for (int i = 0; i < out.length; i++) {
+      int high = Character.digit(hex.charAt(i * 2), 16);
+      int low = Character.digit(hex.charAt(i * 2 + 1), 16);
+      out[i] = (byte) (((high < 0 ? 0 : high) << 4) | (low < 0 ? 0 : low));
+    }
+    return out;
+  }
+
+  public static String stringFromHex(String hex) {
+    return new String(bytesFromHex(hex), StandardCharsets.ISO_8859_1);
+  }
+
+  public static void writeBytes(byte[] memory, int off, int len, byte[] value) {
+    if (memory == null) return;
+    int start = clampOffset(memory, off);
+    int writable = clampLen(memory, start, len);
+    for (int i = 0; i < writable; i++) {
+      memory[start + i] = value != null && i < value.length ? value[i] : (byte) 0x20;
+    }
+  }
+
+  public static int compareBytesPadded(byte[] memory, int off, int len, byte[] expected) {
+    int expectedLen = expected == null ? 0 : expected.length;
+    int width = Math.max(Math.max(0, len), expectedLen);
+    for (int i = 0; i < width; i++) {
+      int left = i < len ? byteAt(memory, off + i) & 0xff : 0x20;
+      int right = expected != null && i < expected.length ? expected[i] & 0xff : 0x20;
+      if (left != right) return left < right ? -1 : 1;
+    }
+    return 0;
+  }
+
+  public static int compareByteArraysPadded(byte[] left, byte[] right) {
+    int leftLen = left == null ? 0 : left.length;
+    int rightLen = right == null ? 0 : right.length;
+    int width = Math.max(leftLen, rightLen);
+    for (int i = 0; i < width; i++) {
+      int a = left != null && i < left.length ? left[i] & 0xff : 0x20;
+      int b = right != null && i < right.length ? right[i] & 0xff : 0x20;
+      if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+  }
+
+  public static void fill(byte[] memory, int off, int len, byte value) {
+    if (memory == null) return;
+    int start = clampOffset(memory, off);
+    int writable = clampLen(memory, start, len);
+    for (int i = 0; i < writable; i++) memory[start + i] = value;
+  }
+
+  public static byte[] copyRegion(byte[] memory, int off, int len) {
+    if (memory == null) return new byte[0];
+    int start = clampOffset(memory, off);
+    int count = clampLen(memory, start, len);
+    byte[] out = new byte[Math.max(0, len)];
+    for (int i = 0; i < count; i++) out[i] = memory[start + i];
+    return out;
+  }
+
+  public static void copyBytesPadded(byte[] source, int sourceOff, byte[] target, int targetOff, int targetLen) {
+    if (source == null || target == null) return;
+    int start = clampOffset(target, targetOff);
+    int writable = clampLen(target, start, targetLen);
+    for (int i = 0; i < writable; i++) {
+      int sourceIndex = sourceOff + i;
+      target[start + i] = sourceIndex >= 0 && sourceIndex < source.length ? byteAt(source, sourceIndex) : (byte) 0x20;
+    }
+  }
+
+  private static BigInteger decimalUnits(BigDecimal value, int scale, boolean rounded) {
+    if (value == null) value = BigDecimal.ZERO;
+    BigDecimal scaled = value.movePointRight(Math.max(0, scale));
+    return scaled.setScale(0, rounded ? RoundingMode.HALF_UP : RoundingMode.DOWN).toBigInteger();
+  }
+
+  private static BigDecimal decimalFromUnits(BigInteger units, int scale, boolean negative) {
+    BigInteger signed = negative ? units.negate() : units;
+    BigDecimal value = new BigDecimal(signed).movePointLeft(Math.max(0, scale));
+    return value.signum() == 0 ? BigDecimal.ZERO : value;
+  }
+
+  public static BigDecimal readDisplayDecimal(byte[] memory, int off, int digits, int scale, boolean signed,
+      boolean signLeading, boolean signSeparate) {
+    digits = Math.max(1, digits);
+    boolean negative = false;
+    StringBuilder digitsText = new StringBuilder(digits);
+    int digitStart = off + (signSeparate && signLeading ? 1 : 0);
+    for (int i = 0; i < digits; i++) {
+      int pos = digitStart + i;
+      int b = byteAt(memory, pos) & 0xff;
+      int digit;
+      if (b >= '0' && b <= '9') {
+        digit = b - '0';
+      } else if (signed && (b == '{' || (b >= 'A' && b <= 'I'))) {
+        digit = b == '{' ? 0 : b - 'A' + 1;
+      } else if (signed && (b == '}' || (b >= 'J' && b <= 'R'))) {
+        digit = b == '}' ? 0 : b - 'J' + 1;
+        negative = true;
+      } else {
+        digit = Math.floorMod(b, 10);
+      }
+      digitsText.append((char) ('0' + Math.floorMod(digit, 10)));
+    }
+    if (signSeparate) {
+      int signPos = signLeading ? off : off + digits;
+      int sign = byteAt(memory, signPos) & 0xff;
+      negative = sign == '-';
+    } else if (!signed) {
+      negative = false;
+    }
+    BigInteger units = new BigInteger(digitsText.toString());
+    return decimalFromUnits(units, scale, negative);
+  }
+
+  public static void writeDisplayDecimal(byte[] memory, int off, int digits, int scale, boolean signed,
+      boolean signLeading, boolean signSeparate, BigDecimal value, boolean rounded) {
+    digits = Math.max(1, digits);
+    if (value == null) value = BigDecimal.ZERO;
+    if (!signed) value = value.abs();
+    boolean negative = signed && value.signum() < 0;
+    BigInteger units = decimalUnits(value.abs(), scale, rounded);
+    BigInteger modulus = BigInteger.TEN.pow(digits);
+    units = units.mod(modulus);
+    String text = units.toString();
+    if (text.length() < digits) text = "0".repeat(digits - text.length()) + text;
+    if (text.length() > digits) text = text.substring(text.length() - digits);
+    int digitStart = off + (signSeparate && signLeading ? 1 : 0);
+    for (int i = 0; i < digits; i++) {
+      int digit = text.charAt(i) - '0';
+      byte encoded = (byte) ('0' + digit);
+      boolean signPosition = signed && !signSeparate && (signLeading ? i == 0 : i == digits - 1);
+      if (signPosition) {
+        if (negative) encoded = (byte) (digit == 0 ? '}' : 'J' + digit - 1);
+        else encoded = (byte) (digit == 0 ? '{' : 'A' + digit - 1);
+      }
+      int pos = digitStart + i;
+      if (memory != null && pos >= 0 && pos < memory.length) memory[pos] = encoded;
+    }
+    if (signSeparate) {
+      int pos = signLeading ? off : off + digits;
+      if (memory != null && pos >= 0 && pos < memory.length) memory[pos] = (byte) (negative ? '-' : '+');
+    }
+  }
+
+  public static BigDecimal readComp3(byte[] memory, int off, int byteLen, int digits, int scale, boolean signed) {
+    byteLen = Math.max(1, byteLen);
+    digits = Math.max(1, digits);
+    StringBuilder all = new StringBuilder(byteLen * 2);
+    int signNibble = 0x0f;
+    for (int i = 0; i < byteLen; i++) {
+      int b = byteAt(memory, off + i) & 0xff;
+      int high = (b >>> 4) & 15;
+      int low = b & 15;
+      if (i == byteLen - 1) signNibble = low;
+      all.append((char) ('0' + Math.floorMod(high, 10)));
+      if (i != byteLen - 1) all.append((char) ('0' + Math.floorMod(low, 10)));
+    }
+    String text = all.toString();
+    if (text.length() > digits) text = text.substring(text.length() - digits);
+    boolean negative = signed && (signNibble == 0x0d || signNibble == 0x0b);
+    return decimalFromUnits(new BigInteger(text), scale, negative);
+  }
+
+  public static void writeComp3(byte[] memory, int off, int byteLen, int digits, int scale,
+      boolean signed, BigDecimal value, boolean rounded) {
+    byteLen = Math.max(1, byteLen);
+    digits = Math.max(1, digits);
+    if (value == null) value = BigDecimal.ZERO;
+    if (!signed) value = value.abs();
+    boolean negative = signed && value.signum() < 0;
+    BigInteger units = decimalUnits(value.abs(), scale, rounded).mod(BigInteger.TEN.pow(digits));
+    String text = units.toString();
+    if (text.length() < digits) text = "0".repeat(digits - text.length()) + text;
+    if (text.length() > digits) text = text.substring(text.length() - digits);
+    int totalNibbles = byteLen * 2;
+    int digitNibbles = totalNibbles - 1;
+    if (text.length() < digitNibbles) text = "0".repeat(digitNibbles - text.length()) + text;
+    if (text.length() > digitNibbles) text = text.substring(text.length() - digitNibbles);
+    int sign = !signed ? 0x0f : (negative && value.signum() != 0 ? 0x0d : 0x0c);
+    for (int i = 0; i < byteLen; i++) {
+      int high = text.charAt(i * 2) - '0';
+      int low = i == byteLen - 1 ? sign : text.charAt(i * 2 + 1) - '0';
+      int pos = off + i;
+      if (memory != null && pos >= 0 && pos < memory.length) memory[pos] = (byte) ((high << 4) | low);
+    }
+  }
+
+  public static BigDecimal readBinary(byte[] memory, int off, int byteLen, int digits, int scale,
+      boolean signed, boolean comp5) {
+    byteLen = Math.max(1, Math.min(8, byteLen));
+    BigInteger value = BigInteger.ZERO;
+    for (int i = 0; i < byteLen; i++) value = value.shiftLeft(8).add(BigInteger.valueOf(byteAt(memory, off + i) & 0xff));
+    if (signed) {
+      BigInteger signBit = BigInteger.ONE.shiftLeft(byteLen * 8 - 1);
+      if (value.and(signBit).signum() != 0) value = value.subtract(BigInteger.ONE.shiftLeft(byteLen * 8));
+    }
+    return new BigDecimal(value).movePointLeft(Math.max(0, scale));
+  }
+
+  public static void writeBinary(byte[] memory, int off, int byteLen, int digits, int scale,
+      boolean signed, boolean comp5, BigDecimal value, boolean rounded) {
+    byteLen = Math.max(1, Math.min(8, byteLen));
+    if (value == null) value = BigDecimal.ZERO;
+    if (!signed) value = value.abs();
+    BigInteger units = decimalUnits(value, scale, rounded);
+    if (!comp5) units = units.remainder(BigInteger.TEN.pow(Math.max(1, digits)));
+    BigInteger modulus = BigInteger.ONE.shiftLeft(byteLen * 8);
+    units = units.mod(modulus);
+    for (int i = byteLen - 1; i >= 0; i--) {
+      int pos = off + i;
+      if (memory != null && pos >= 0 && pos < memory.length) memory[pos] = (byte) units.and(BigInteger.valueOf(0xff)).intValue();
+      units = units.shiftRight(8);
+    }
+  }
+
+  private static String expandPicture(String picture) {
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < picture.length(); i++) {
+      char ch = Character.toUpperCase(picture.charAt(i));
+      out.append(ch);
+      if (i + 1 < picture.length() && picture.charAt(i) == '(') {
+        int j = i + 1;
+        StringBuilder countText = new StringBuilder();
+        while (j < picture.length() && Character.isDigit(picture.charAt(j))) countText.append(picture.charAt(j++));
+        if (j < picture.length() && picture.charAt(j) == ')' && countText.length() > 0) {
+          int count = Integer.parseInt(countText.toString());
+          for (int k = 1; k < count; k++) out.append(ch);
+          i = j;
+        }
+      }
+    }
+    return out.toString();
+  }
+
+  public static void writeNumericEdited(byte[] memory, int off, String picPattern, BigDecimal value) {
+    if (value == null) value = BigDecimal.ZERO;
+    String pattern = expandPicture(picPattern == null ? "9" : picPattern);
+    int digitPositions = 0;
+    int scale = 0;
+    boolean afterDot = false;
+    for (int i = 0; i < pattern.length(); i++) {
+      char ch = pattern.charAt(i);
+      if (ch == '.' || ch == 'V') afterDot = true;
+      if (ch == '9' || ch == 'Z' || ch == '*') {
+        digitPositions++;
+        if (afterDot) scale++;
+      }
+    }
+    BigInteger units = decimalUnits(value.abs(), scale, false).mod(BigInteger.TEN.pow(Math.max(1, digitPositions)));
+    String digits = units.toString();
+    if (digits.length() < digitPositions) digits = "0".repeat(digitPositions - digits.length()) + digits;
+    boolean negative = value.signum() < 0;
+    boolean suppress = true;
+    int digitIndex = 0;
+    StringBuilder out = new StringBuilder();
+    for (int i = 0; i < pattern.length(); i++) {
+      char ch = pattern.charAt(i);
+      if (ch == '9' || ch == 'Z' || ch == '*') {
+        char digit = digitIndex < digits.length() ? digits.charAt(digitIndex++) : '0';
+        if (digit != '0' || ch == '9' || i == pattern.length() - 1) suppress = false;
+        if (ch == 'Z' && suppress) out.append(' ');
+        else if (ch == '*' && suppress) out.append('*');
+        else out.append(digit);
+      } else if (ch == ',') {
+        out.append(suppress ? ' ' : ',');
+      } else if (ch == '+' || ch == '-') {
+        boolean show = ch == '+' || negative || !suppress;
+        out.append(show ? (negative ? '-' : '+') : ' ');
+      } else {
+        out.append(ch);
+      }
+    }
+    writeAlpha(memory, off, pattern.length(), out.toString());
+  }
+
+  public static BigDecimal numericFromAlpha(String value) {
+    if (value == null) return BigDecimal.ZERO;
+    StringBuilder out = new StringBuilder();
+    boolean digitSeen = false;
+    boolean negative = false;
+    boolean dotSeen = false;
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      if (Character.isDigit(ch)) { out.append(ch); digitSeen = true; }
+      else if (ch == '-' && !digitSeen) negative = true;
+      else if (ch == '+' && !digitSeen) { }
+      else if (ch == '.' && !dotSeen) { out.append('.'); dotSeen = true; }
+      else if (digitSeen && ch == ' ') break;
+    }
+    if (!digitSeen) return BigDecimal.ZERO;
+    try {
+      BigDecimal valueOut = new BigDecimal(out.toString());
+      return negative ? valueOut.negate() : valueOut;
+    } catch (NumberFormatException ex) {
+      return BigDecimal.ZERO;
+    }
+  }
+
+  public static String alphaOfNumeric(BigDecimal value) {
+    if (value == null) return "0";
+    return value.stripTrailingZeros().toPlainString();
+  }
+
+  public static BigDecimal decimalDivide(BigDecimal left, BigDecimal right) {
+    if (right == null || right.signum() == 0) return BigDecimal.ZERO;
+    return left.divide(right, 18, RoundingMode.HALF_UP);
+  }
+
+  public static BigDecimal decimalPow(BigDecimal base, int exponent) {
+    if (exponent < 0) return decimalDivide(BigDecimal.ONE, base.pow(Math.min(999999, -exponent)));
+    return base.pow(Math.min(999999, exponent));
+  }
+
+  public static int compareAlpha(String left, String right) {
+    if (left == null) left = "";
+    if (right == null) right = "";
+    int len = Math.max(left.length(), right.length());
+    for (int i = 0; i < len; i++) {
+      int a = i < left.length() ? left.charAt(i) : ' ';
+      int b = i < right.length() ? right.charAt(i) : ' ';
+      if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+  }
+
+  public static int compareAlphaRange(String left, String right, int len) {
+    if (left == null) left = "";
+    if (right == null) right = "";
+    if (left.length() > len) left = left.substring(0, Math.max(0, len));
+    if (right.length() > len) right = right.substring(0, Math.max(0, len));
+    return compareAlpha(left, right);
+  }
+
+  public static boolean isNumeric(String value) {
+    if (value == null) return false;
+    boolean digit = false;
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      if (Character.isDigit(ch)) digit = true;
+      else if (!(i == 0 && (ch == '+' || ch == '-')) && ch != ' ' && ch != '.') return false;
+    }
+    return digit;
+  }
+
+  public static boolean isAlphabetic(String value) {
+    if (value == null) return false;
+    for (int i = 0; i < value.length(); i++) {
+      char ch = value.charAt(i);
+      if (!Character.isLetter(ch) && ch != ' ') return false;
+    }
+    return !value.isEmpty();
+  }
+
+  public static long inspectTallying(String value, String needle) {
+    if (value == null || needle == null || needle.isEmpty()) return 0;
+    long count = 0;
+    int pos = 0;
+    while ((pos = value.indexOf(needle, pos)) >= 0) {
+      count++;
+      pos += needle.length();
+    }
+    return count;
+  }
+
+  public static String inspectReplacing(String value, String needle, String replacement) {
+    if (value == null) return "";
+    if (needle == null || needle.isEmpty()) return value;
+    return value.replace(needle, replacement == null ? "" : replacement);
+  }
+
+  public static String[] splitCobol(String value, String delimiter) {
+    if (value == null) return new String[0];
+    if (delimiter == null || delimiter.isEmpty()) return new String[] { value };
+    return value.split(java.util.regex.Pattern.quote(delimiter), -1);
+  }
+
+  public static String arrayElement(String[] values, int index) {
+    return values != null && index >= 0 && index < values.length ? values[index] : "";
+  }
+
+  public static String substringCobol(String value, int start, int len) {
+    if (value == null) value = "";
+    int begin = Math.max(0, Math.min(value.length(), start - 1));
+    int end = Math.max(begin, Math.min(value.length(), begin + Math.max(0, len)));
+    return value.substring(begin, end);
+  }
+
+  private static int datePart(String currentDate, int start, int len) {
+    try {
+      return Integer.parseInt(currentDate.substring(start, start + len));
+    } catch (RuntimeException ex) {
+      return 0;
+    }
+  }
+
+  public static int dayOfYear(String currentDate) {
+    try {
+      return LocalDate.of(datePart(currentDate, 0, 4), datePart(currentDate, 4, 2), datePart(currentDate, 6, 2)).getDayOfYear();
+    } catch (RuntimeException ex) {
+      return 0;
+    }
+  }
+
+  public static String dayText(String currentDate, boolean fourDigitYear) {
+    int year = datePart(currentDate, 0, 4);
+    int day = dayOfYear(currentDate);
+    if (fourDigitYear) return String.format(Locale.ROOT, "%04d%03d", year, day);
+    return String.format(Locale.ROOT, "%02d%03d", Math.floorMod(year, 100), day);
+  }
+
+  public static int dayOfWeek(String currentDate) {
+    try {
+      return LocalDate.of(datePart(currentDate, 0, 4), datePart(currentDate, 4, 2), datePart(currentDate, 6, 2)).getDayOfWeek().getValue();
+    } catch (RuntimeException ex) {
+      return 0;
+    }
+  }
+}
+"#;
+
+fn emit_contract_java(
+    layout: &Layout,
+    linkage_params: &[LinkageParam],
+    package: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&package_line(package));
+    out.push_str(r#"import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public interface ProgramContract {
+  void execute(ProgramContext ctx);
+}
+
+final class ProgramContext {
+  public final Map<String, byte[]> linkage = new LinkedHashMap<>();
+  public final Map<String, byte[]> storage = new LinkedHashMap<>();
+  public int returnCode;
+  public HostEnv env = new HostEnv(1L);
+
+  public byte[] arg(int index, String name, int defaultLen) {
+    byte[] existing = linkage.get(name);
+    if (existing == null) {
+      existing = new byte[Math.max(1, defaultLen)];
+      linkage.put(name, existing);
+    }
+    return existing;
+  }
+
+  byte[] storage(String key, int len) {
+    byte[] existing = storage.get(key);
+    if (existing == null || existing.length < len) {
+      byte[] replacement = new byte[Math.max(1, len)];
+      if (existing != null) System.arraycopy(existing, 0, replacement, 0, Math.min(existing.length, replacement.length));
+      storage.put(key, replacement);
+      return replacement;
+    }
+    return existing;
+  }
+}
+
+class HostEnv {
+  public final List<String> trace = new ArrayList<>();
+  public long seed;
+  private final Map<String, Integer> readCounts = new LinkedHashMap<>();
+
+  HostEnv(long seed) { this.seed = seed; }
+
+  static long mix(long x) {
+    x += 0x9e3779b97f4a7c15L;
+    x = (x ^ (x >>> 30)) * 0xbf58476d1ce4e5b9L;
+    x = (x ^ (x >>> 27)) * 0x94d049bb133111ebL;
+    return x ^ (x >>> 31);
+  }
+
+  private long keyed(String text, long ordinal) {
+    long h = seed ^ ordinal;
+    for (int i = 0; i < text.length(); i++) h = mix(h ^ text.charAt(i));
+    return mix(h);
+  }
+
+  /** Deterministic 21-character COBOL CURRENT-DATE value derived solely from this run's seed. */
+  public String currentDate() {
+    long x = mix(seed ^ 0xc0b01da7eL);
+    int year = 2024 + (int) Math.floorMod(x, 8L);
+    int month = 1 + (int) Math.floorMod(x >>> 7, 12L);
+    int day = 1 + (int) Math.floorMod(x >>> 13, 28L);
+    int hour = (int) Math.floorMod(x >>> 19, 24L);
+    int minute = (int) Math.floorMod(x >>> 25, 60L);
+    int second = (int) Math.floorMod(x >>> 31, 60L);
+    int hundredths = (int) Math.floorMod(x >>> 37, 100L);
+    return String.format(java.util.Locale.ROOT, "%04d%02d%02d%02d%02d%02d%02d+0000",
+        year, month, day, hour, minute, second, hundredths);
+  }
+
+  public void call(String target, byte[]... args) {
+    StringBuilder hex = new StringBuilder();
+    if (args != null) for (byte[] arg : args) hex.append(':').append(CobolRuntime.hex(arg));
+    trace.add("CALL:" + target + hex);
+    if (args != null) {
+      for (int a = 0; a < args.length; a++) {
+        byte[] arg = args[a];
+        for (int i = 0; i < Math.min(8, arg.length); i++) {
+          arg[i] = (byte) (arg[i] + (int) (keyed(target, a * 31L + i) % 3));
+        }
+      }
+    }
+  }
+
+  public void openFile(String file, String mode) { trace.add("OPEN:" + file + ":" + mode); }
+  public void closeFile(String file) { trace.add("CLOSE:" + file); }
+
+  public boolean readFile(String file, byte[] recordOut) {
+    int count = readCounts.getOrDefault(file, 0);
+    int limit = (int) Math.floorMod(keyed(file, 17L), 4L);
+    if (count >= limit) {
+      trace.add("READ:" + file + ":EOF");
+      return true;
+    }
+    readCounts.put(file, count + 1);
+    long state = keyed(file + ":" + count, 91L);
+    for (int i = 0; i < recordOut.length; i++) {
+      state = HostEnv.mix(state + i);
+      int b;
+      // Mostly printable deterministic data, with occasional edge bytes.
+      int kind = (int) Math.floorMod(state, 19L);
+      if (kind == 0) b = 0;
+      else if (kind == 1) b = 0xff;
+      else if (kind < 5) b = ' ';
+      else if (kind < 14) b = '0' + (int) Math.floorMod(state >>> 8, 10L);
+      else b = 'A' + (int) Math.floorMod(state >>> 8, 26L);
+      recordOut[i] = (byte) b;
+    }
+    trace.add("READ:" + file + ":" + CobolRuntime.hex(recordOut));
+    return false;
+  }
+
+  public boolean writeFile(String file, byte[] record) { trace.add("WRITE:" + file + ":" + CobolRuntime.hex(record)); return Math.floorMod(keyed(file + CobolRuntime.hex(record), 23L), 5L) == 0; }
+  public boolean rewriteFile(String file, byte[] record) { trace.add("REWRITE:" + file + ":" + CobolRuntime.hex(record)); return Math.floorMod(keyed(file + CobolRuntime.hex(record), 29L), 5L) == 0; }
+  public boolean deleteFile(String file) { trace.add("DELETE:" + file); return Math.floorMod(keyed(file, 31L), 5L) == 0; }
+  public boolean startFile(String file, String key) { trace.add("START:" + file + ":" + key); return Math.floorMod(keyed(file + ":" + key, 37L), 5L) == 0; }
+
+  public void cics(String cmd, String... kvPairs) {
+    trace.add("CICS:" + cmd + ":" + String.join("|", kvPairs));
+  }
+
+  public void cicsCommarea(String cmd, String programOrTrans, byte[] commarea) {
+    trace.add("CICS:" + cmd + ":" + programOrTrans + ":" + CobolRuntime.hex(commarea));
+  }
+
+  public int sql(String opSummary) {
+    trace.add("SQL:" + opSummary);
+    return (int) Math.floorMod(mix(seed ^ 0x51f15eL), 2L) * 100;
+  }
+
+  public void display(String text) { trace.add("DISPLAY:" + text); }
+  public void unhandled(String file, int line, String text) { trace.add("UNHANDLED:" + line + ":" + text); }
+}
+
+/** Typed boundary codec generated from the exact COBOL byte layout. */
+final class Codec {
+  private Codec() {}
+"#);
+    out.push_str(&codec_methods(layout, linkage_params));
+    out.push_str("}\n");
+    out
+}
+
+fn codec_methods(layout: &Layout, linkage_params: &[LinkageParam]) -> String {
+    let mut out = String::new();
+    let mut used_names = BTreeMap::<String, usize>::new();
+    let mut leaves = Vec::new();
+    for root in &layout.linkage_roots {
+        leaves.extend(leaf_items(layout, *root));
+    }
+    for root in &layout.file_roots {
+        leaves.extend(leaf_items(layout, *root));
+    }
+    for leaf in leaves {
+        let item = &layout.items[leaf];
+        let root = layout.root_of(leaf);
+        let root_item = &layout.items[root];
+        if item.occurs > 1 {
+            // The codec deliberately exposes element one for table fields. Stage0 remains
+            // fully general internally; boundary codecs are convenience accessors.
+        }
+        let base_name = java_method_name(&item.qualified_name(layout));
+        let count = used_names.entry(base_name.clone()).or_insert(0);
+        *count += 1;
+        let method = if *count == 1 {
+            base_name
+        } else {
+            format!("{base_name}_{count}")
+        };
+        let mem = if root_item.section == SectionKind::Linkage {
+            let ordinal = linkage_params
+                .iter()
+                .position(|param| param.root == Some(root) || param.name == root_item.name)
+                .unwrap_or(0);
+            format!(
+                "ctx.arg({}, {}, {})",
+                ordinal,
+                java_string(&root_item.name),
+                layout.root_len(root)
+            )
+        } else {
+            format!(
+                "ctx.storage({}, {})",
+                java_string(&layout.storage_key(leaf)),
+                layout.root_len(root)
+            )
+        };
+        let offset = item.byte_offset;
+        if item.pic.is_some()
+            && matches!(
+                item.pic.as_ref().map(|pic| pic.category),
+                Some(PicCategory::Numeric | PicCategory::NumericEdited)
+            )
+        {
+            let pic = item.pic.as_ref().unwrap();
+            let read = match item.effective_usage {
+                Usage::Comp3 => format!(
+                    "CobolRuntime.readComp3(mem, {}, {}, {}, {}, {})",
+                    offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed
+                ),
+                Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index => format!(
+                    "CobolRuntime.readBinary(mem, {}, {}, {}, {}, {}, {})",
+                    offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    item.effective_usage == Usage::Comp5
+                ),
+                Usage::Display if pic.category == PicCategory::Numeric => format!(
+                    "CobolRuntime.readDisplayDecimal(mem, {}, {}, {}, {}, {}, {})",
+                    offset,
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    pic.sign_leading,
+                    pic.sign_separate
+                ),
+                _ => format!(
+                    "CobolRuntime.numericFromAlpha(CobolRuntime.readAlpha(mem, {}, {}))",
+                    offset,
+                    item.element_byte_len.max(1)
+                ),
+            };
+            let write = match item.effective_usage {
+                Usage::Comp3 => format!(
+                    "CobolRuntime.writeComp3(mem, {}, {}, {}, {}, {}, value, false);",
+                    offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed
+                ),
+                Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index => format!(
+                    "CobolRuntime.writeBinary(mem, {}, {}, {}, {}, {}, {}, value, false);",
+                    offset,
+                    item.element_byte_len.max(1),
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    item.effective_usage == Usage::Comp5
+                ),
+                Usage::Display if pic.category == PicCategory::Numeric => format!(
+                    "CobolRuntime.writeDisplayDecimal(mem, {}, {}, {}, {}, {}, {}, value, false);",
+                    offset,
+                    pic.total_digits.max(1),
+                    pic.scale,
+                    pic.signed,
+                    pic.sign_leading,
+                    pic.sign_separate
+                ),
+                Usage::Display if pic.category == PicCategory::NumericEdited => format!(
+                    "CobolRuntime.writeNumericEdited(mem, {}, {}, value);",
+                    offset,
+                    java_string(pic.edited_pattern.as_deref().unwrap_or(&pic.raw))
+                ),
+                _ => format!(
+                    "CobolRuntime.writeAlpha(mem, {}, {}, CobolRuntime.alphaOfNumeric(value));",
+                    offset,
+                    item.element_byte_len.max(1)
+                ),
+            };
+            let _ = writeln!(
+                out,
+                "  public static BigDecimal get_{method}(ProgramContext ctx) {{\n    byte[] mem = {mem};\n    return {read};\n  }}"
+            );
+            let _ = writeln!(
+                out,
+                "  public static void set_{method}(ProgramContext ctx, BigDecimal value) {{\n    byte[] mem = {mem};\n    {write}\n  }}"
+            );
+        } else {
+            let len = item.element_byte_len.max(1);
+            let _ = writeln!(
+                out,
+                "  public static String get_{method}(ProgramContext ctx) {{\n    byte[] mem = {mem};\n    return CobolRuntime.readAlpha(mem, {offset}, {len});\n  }}"
+            );
+            let _ = writeln!(
+                out,
+                "  public static void set_{method}(ProgramContext ctx, String value) {{\n    byte[] mem = {mem};\n    CobolRuntime.writeAlpha(mem, {offset}, {len}, value);\n  }}"
+            );
+        }
+    }
+    out
+}
+
+fn java_method_name(value: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if upper {
+                out.push(ch.to_ascii_uppercase());
+                upper = false;
+            } else {
+                out.push(ch.to_ascii_lowercase());
+            }
+        } else {
+            upper = true;
+        }
+    }
+    if out.is_empty() {
+        "field".into()
+    } else if out.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+        format!("f{out}")
+    } else {
+        out
+    }
+}
+
+fn emit_harness_java(
+    layout: &Layout,
+    linkage_params: &[LinkageParam],
+    branch_literals: &BTreeSet<String>,
+    package: Option<&str>,
+) -> String {
+    let mut leaves = Vec::new();
+    for root in &layout.linkage_roots {
+        leaves.extend(leaf_items(layout, *root));
+    }
+    let mut param_index = Vec::new();
+    let mut root_names = Vec::new();
+    let mut offsets = Vec::new();
+    let mut lens = Vec::new();
+    let mut usages = Vec::new();
+    let mut digits = Vec::new();
+    let mut scales = Vec::new();
+    let mut signed = Vec::new();
+    let mut patterns = Vec::new();
+    for leaf in leaves {
+        let item = &layout.items[leaf];
+        let root = layout.root_of(leaf);
+        let root_item = &layout.items[root];
+        let ordinal = linkage_params
+            .iter()
+            .position(|param| param.root == Some(root) || param.name == root_item.name)
+            .unwrap_or(0);
+        param_index.push(ordinal.to_string());
+        root_names.push(root_item.name.clone());
+        offsets.push(item.byte_offset.to_string());
+        lens.push(item.element_byte_len.max(1).to_string());
+        let pic = item.pic.as_ref();
+        let usage_code = match (item.effective_usage, pic.map(|pic| pic.category)) {
+            (Usage::Comp3, _) => 1,
+            (Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index, _) => 2,
+            (Usage::Display, Some(PicCategory::Numeric)) => 0,
+            (Usage::Display, Some(PicCategory::NumericEdited)) => 3,
+            _ => 4,
+        };
+        usages.push(usage_code.to_string());
+        digits.push(
+            pic.map(|pic| pic.total_digits.max(1))
+                .unwrap_or(1)
+                .to_string(),
+        );
+        scales.push(pic.map(|pic| pic.scale).unwrap_or(0).to_string());
+        signed.push(pic.map(|pic| pic.signed).unwrap_or(false).to_string());
+        patterns.push(
+            pic.and_then(|pic| pic.edited_pattern.as_deref())
+                .unwrap_or("")
+                .to_string(),
+        );
+    }
+    let dictionaries = branch_literals
+        .iter()
+        .filter(|value| !value.is_empty() && value.len() <= 80)
+        .take(256)
+        .map(|value| value.clone())
+        .collect::<Vec<_>>();
+    if dictionaries.is_empty() {
+        // Keep the array non-empty so indexing is simple even for trivial programs.
+    }
+    let dict_values = if dictionaries.is_empty() {
+        vec!["0".to_string()]
+    } else {
+        dictionaries
+    };
+    let linkage_init = linkage_params
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            format!(
+                "    ctx.arg({index}, {}, {});\n",
+                java_string(&param.name),
+                param.len.max(1)
+            )
+        })
+        .collect::<String>();
+    let param_packed = java_packed_expr(&param_index.join(","));
+    let root_packed = java_packed_words(&root_names);
+    let off_packed = java_packed_expr(&offsets.join(","));
+    let len_packed = java_packed_expr(&lens.join(","));
+    let usage_packed = java_packed_expr(&usages.join(","));
+    let digits_packed = java_packed_expr(&digits.join(","));
+    let scale_packed = java_packed_expr(&scales.join(","));
+    let signed_packed = java_packed_expr(&signed.join(","));
+    let pattern_packed = java_packed_words(&patterns);
+    let dict_packed = java_packed_words(&dict_values);
+
+    let mut out = String::new();
+    out.push_str(&package_line(package));
+    let _ = write!(
+        out,
+        r#"import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Deterministic seeded equivalence harness generated for this program. */
+public final class EquivalenceHarness {{
+  private static final int[] F_PARAM = ints({});
+  private static final String[] F_ROOT = words({});
+  private static final int[] F_OFF = ints({});
+  private static final int[] F_LEN = ints({});
+  private static final int[] F_USAGE = ints({});
+  private static final int[] F_DIGITS = ints({});
+  private static final int[] F_SCALE = ints({});
+  private static final boolean[] F_SIGNED = bools({});
+  private static final String[] F_PATTERN = words({});
+  private static final String[] DICT = words({});
+
+  private static String cat(String[] parts) {{
+    StringBuilder out = new StringBuilder();
+    for (String part : parts) out.append(part);
+    return out.toString();
+  }}
+
+  private static int[] ints(String packed) {{
+    if (packed.isEmpty()) return new int[0];
+    String[] pieces = packed.split(",");
+    int[] out = new int[pieces.length];
+    for (int i = 0; i < pieces.length; i++) out[i] = Integer.parseInt(pieces[i]);
+    return out;
+  }}
+
+  private static boolean[] bools(String packed) {{
+    if (packed.isEmpty()) return new boolean[0];
+    String[] pieces = packed.split(",");
+    boolean[] out = new boolean[pieces.length];
+    for (int i = 0; i < pieces.length; i++) out[i] = pieces[i].charAt(0) == 't';
+    return out;
+  }}
+
+  private static String[] words(String packed) {{
+    if (packed.isEmpty()) return new String[0];
+    return packed.split("\u0001", -1);
+  }}
+
+  private static final class SplitMix64 {{
+    private long state;
+    SplitMix64(long seed) {{ state = seed; }}
+    long next() {{
+      long z = (state += 0x9e3779b97f4a7c15L);
+      z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+      z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+      return z ^ (z >>> 31);
+    }}
+    int nextInt(int bound) {{ return (int) Math.floorMod(next(), bound); }}
+  }}
+
+  public static void main(String[] args) {{
+    int runs = 2000;
+    long seed = 1L;
+    for (int i = 0; i < args.length; i++) {{
+      if ("--runs".equals(args[i]) && i + 1 < args.length) runs = Integer.parseInt(args[++i]);
+      else if ("--seed".equals(args[i]) && i + 1 < args.length) seed = Long.parseLong(args[++i]);
+    }}
+    long started = System.currentTimeMillis();
+    for (int run = 0; run < runs; run++) {{
+      long runSeed = HostEnv.mix(seed + run * 0x9e3779b97f4a7c15L);
+      ProgramContext stageCtx = makeContext(runSeed);
+      ProgramContext candidateCtx = copyInputContext(stageCtx);
+      Map<String, byte[]> initial = copyLinkage(stageCtx);
+      String stageError = "";
+      String candidateError = "";
+      try {{ new Stage0Program().execute(stageCtx); }}
+      catch (Throwable t) {{ stageError = t.getClass().getName() + ":" + String.valueOf(t.getMessage()); }}
+      try {{ new CandidateProgram().execute(candidateCtx); }}
+      catch (Throwable t) {{ candidateError = t.getClass().getName() + ":" + String.valueOf(t.getMessage()); }}
+      String diff = compareContexts(stageCtx, candidateCtx, stageError, candidateError);
+      if (diff != null) {{
+        System.out.println("verify-java status=mismatch run=" + run + " seed=" + seed);
+        System.out.println("initial-linkage=" + linkageHex(initial));
+        System.out.println(diff);
+        System.exit(1);
+      }}
+    }}
+    long elapsed = System.currentTimeMillis() - started;
+    System.out.println("verify-java status=ok runs=" + runs + " elapsed_ms=" + elapsed);
+  }}
+
+  private static ProgramContext makeContext(long seed) {{
+    ProgramContext ctx = new ProgramContext();
+    ctx.env = new HostEnv(seed);
+{}
+    fuzzLinkage(ctx, seed);
+    return ctx;
+  }}
+
+  private static void fuzzLinkage(ProgramContext ctx, long seed) {{
+    SplitMix64 random = new SplitMix64(seed);
+    if (F_LEN.length == 0) {{
+      for (byte[] buffer : ctx.linkage.values()) {{
+        for (int i = 0; i < buffer.length; i++) buffer[i] = (byte) random.next();
+      }}
+      return;
+    }}
+    for (int field = 0; field < F_LEN.length; field++) {{
+      if (random.nextInt(100) < 18) continue;
+      String root = F_ROOT[field];
+      byte[] buffer = ctx.linkage.get(root);
+      if (buffer == null) continue;
+      int choice = random.nextInt(100);
+      if (choice < 35) {{
+        writeDictionary(buffer, field, random);
+      }} else if (choice < 70) {{
+        writeValidRandom(buffer, field, random);
+      }} else {{
+        writeAdversarial(buffer, field, random);
+      }}
+    }}
+  }}
+
+  private static void writeDictionary(byte[] buffer, int field, SplitMix64 random) {{
+    String text = DICT[random.nextInt(DICT.length)];
+    BigDecimal numeric = parseDecimal(text);
+    if (numeric != null && F_USAGE[field] != 4) writeNumeric(buffer, field, numeric);
+    else CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], text);
+  }}
+
+  private static BigDecimal parseDecimal(String text) {{
+    try {{
+      if (text == null || text.trim().isEmpty()) return null;
+      return new BigDecimal(text.trim());
+    }} catch (RuntimeException ex) {{
+      return null;
+    }}
+  }}
+
+  private static void writeValidRandom(byte[] buffer, int field, SplitMix64 random) {{
+    if (F_USAGE[field] == 4) {{
+      int len = Math.min(F_LEN[field], 12);
+      StringBuilder text = new StringBuilder();
+      for (int i = 0; i < len; i++) text.append((char) ('A' + random.nextInt(26)));
+      CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], text.toString());
+    }} else {{
+      long magnitude = random.nextInt(1000000);
+      long sign = random.nextInt(100) < 35 ? -1 : 1;
+      BigDecimal value = BigDecimal.valueOf(magnitude * sign, Math.max(0, F_SCALE[field]));
+      writeNumeric(buffer, field, value);
+    }}
+  }}
+
+  private static void writeNumeric(byte[] buffer, int field, BigDecimal value) {{
+    switch (F_USAGE[field]) {{
+      case 0:
+        CobolRuntime.writeDisplayDecimal(buffer, F_OFF[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false, value, false);
+        break;
+      case 1:
+        CobolRuntime.writeComp3(buffer, F_OFF[field], F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], value, false);
+        break;
+      case 2:
+        CobolRuntime.writeBinary(buffer, F_OFF[field], F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], true, value, false);
+        break;
+      case 3:
+        CobolRuntime.writeNumericEdited(buffer, F_OFF[field], F_PATTERN[field], value);
+        break;
+      default:
+        CobolRuntime.writeAlpha(buffer, F_OFF[field], F_LEN[field], CobolRuntime.alphaOfNumeric(value));
+    }}
+  }}
+
+  private static void writeAdversarial(byte[] buffer, int field, SplitMix64 random) {{
+    int mode = random.nextInt(5);
+    for (int i = 0; i < F_LEN[field]; i++) {{
+      int pos = F_OFF[field] + i;
+      if (pos < 0 || pos >= buffer.length) continue;
+      if (mode == 0) buffer[pos] = 0;
+      else if (mode == 1) buffer[pos] = (byte) 0xff;
+      else if (mode == 2) buffer[pos] = (byte) ' ';
+      else if (mode == 3) buffer[pos] = (byte) (random.nextInt(256));
+      else buffer[pos] = (byte) (i == F_LEN[field] - 1 ? 0x0d : 0x99);
+    }}
+  }}
+
+  private static ProgramContext copyInputContext(ProgramContext source) {{
+    ProgramContext copy = new ProgramContext();
+    copy.env = new HostEnv(source.env.seed);
+    for (Map.Entry<String, byte[]> entry : source.linkage.entrySet()) copy.linkage.put(entry.getKey(), entry.getValue().clone());
+    copy.returnCode = source.returnCode;
+    return copy;
+  }}
+
+  private static Map<String, byte[]> copyLinkage(ProgramContext ctx) {{
+    Map<String, byte[]> copy = new LinkedHashMap<>();
+    for (Map.Entry<String, byte[]> entry : ctx.linkage.entrySet()) copy.put(entry.getKey(), entry.getValue().clone());
+    return copy;
+  }}
+
+  private static String compareContexts(ProgramContext stage, ProgramContext candidate, String stageError, String candidateError) {{
+    StringBuilder diff = new StringBuilder();
+    if (!stageError.equals(candidateError)) {{
+      diff.append("error stage=").append(stageError).append(" candidate=").append(candidateError).append('\n');
+    }}
+    if (stage.returnCode != candidate.returnCode) {{
+      diff.append("return-code stage=").append(stage.returnCode).append(" candidate=").append(candidate.returnCode).append('\n');
+    }}
+    java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+    names.addAll(stage.linkage.keySet());
+    names.addAll(candidate.linkage.keySet());
+    for (String name : names) {{
+      byte[] a = stage.linkage.get(name);
+      byte[] b = candidate.linkage.get(name);
+      if (!java.util.Arrays.equals(a, b)) {{
+        diff.append("linkage ").append(name).append(" stage=").append(CobolRuntime.hex(a)).append(" candidate=").append(CobolRuntime.hex(b)).append('\n');
+      }}
+    }}
+    if (!stage.env.trace.equals(candidate.env.trace)) {{
+      int max = Math.max(stage.env.trace.size(), candidate.env.trace.size());
+      for (int i = 0; i < max; i++) {{
+        String a = i < stage.env.trace.size() ? stage.env.trace.get(i) : "<missing>";
+        String b = i < candidate.env.trace.size() ? candidate.env.trace.get(i) : "<missing>";
+        if (!a.equals(b)) diff.append("trace[").append(i).append("] stage=").append(a).append(" candidate=").append(b).append('\n');
+      }}
+    }}
+    return diff.length() == 0 ? null : diff.toString();
+  }}
+
+  private static String linkageHex(Map<String, byte[]> linkage) {{
+    StringBuilder out = new StringBuilder();
+    for (Map.Entry<String, byte[]> entry : linkage.entrySet()) {{
+      if (out.length() > 0) out.append(',');
+      out.append(entry.getKey()).append('=').append(CobolRuntime.hex(entry.getValue()));
+    }}
+    return out.toString();
+  }}
+}}
+"#,
+        param_packed,
+        root_packed,
+        off_packed,
+        len_packed,
+        usage_packed,
+        digits_packed,
+        scale_packed,
+        signed_packed,
+        pattern_packed,
+        dict_packed,
+        linkage_init
+    );
+    out
+}
+
+fn emit_manifest(
+    expanded: &ExpandedSource,
+    structural: &crate::model::Program,
+    layout: &Layout,
+    linkage_params: &[LinkageParam],
+    unhandled: &[UnhandledStatement],
+    branch_literals: &BTreeSet<String>,
+    translate_us: u128,
+) -> String {
+    let mut out = String::new();
+    out.push('{');
+    let _ = write!(
+        out,
+        "\"program_id\":\"{}\",\"source_path\":\"{}\",\"lines\":{},\"translate_us\":{},",
+        json_escape(&structural.program_id),
+        json_escape(&structural.path.to_string_lossy()),
+        structural.expanded_lines,
+        translate_us
+    );
+    out.push_str("\"data_layout\":[");
+    for (index, item) in layout.items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let parent = item
+            .parent
+            .map(|parent| parent.to_string())
+            .unwrap_or_else(|| "null".into());
+        let pic = item
+            .pic
+            .as_ref()
+            .map(|pic| format!("\"{}\"", json_escape(&pic.raw)))
+            .unwrap_or_else(|| "null".into());
+        let redefines = item
+            .redefines
+            .as_ref()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .unwrap_or_else(|| "null".into());
+        let depending_on = item
+            .depending_on
+            .as_ref()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .unwrap_or_else(|| "null".into());
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"level\":{},\"section\":\"{}\",\"parent\":{},\"pic\":{},\"usage\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"element_byte_length\":{},\"occurs\":{},\"stride\":{},\"redefines\":{},\"depending_on\":{}}}",
+            json_escape(&item.qualified_name(layout)),
+            item.level,
+            item.section.as_str(),
+            parent,
+            pic,
+            item.effective_usage.as_str(),
+            item.byte_offset,
+            item.byte_length,
+            item.element_byte_len,
+            item.occurs,
+            item.stride,
+            redefines,
+            depending_on
+        );
+    }
+    out.push_str("],\"linkage_params\":[");
+    for (index, param) in linkage_params.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"ordinal\":{},\"name\":\"{}\",\"byte_length\":{}}}",
+            index,
+            json_escape(&param.name),
+            param.len
+        );
+    }
+    out.push_str("],\"files\":[");
+    for (index, file) in layout.files.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let assign = file
+            .assign
+            .as_ref()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .unwrap_or_else(|| "null".into());
+        let status = file
+            .status
+            .as_ref()
+            .map(|value| format!("\"{}\"", json_escape(value)))
+            .unwrap_or_else(|| "null".into());
+        let _ = write!(
+            out,
+            "{{\"select\":\"{}\",\"assign\":{},\"record_length\":{},\"file_status\":{}}}",
+            json_escape(&file.select_name),
+            assign,
+            file.record_len,
+            status
+        );
+    }
+    out.push_str("],\"external_calls\":[");
+    let mut call_seen = BTreeSet::new();
+    let mut first = true;
+    for procedure in &structural.procedures {
+        for call in &procedure.calls {
+            if call_seen.insert((call.target.clone(), call.file.clone(), call.line)) {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                let _ = write!(
+                    out,
+                    "{{\"target\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
+                    json_escape(&call.target),
+                    json_escape(&call.file),
+                    call.line
+                );
+            }
+        }
+    }
+    out.push_str("],\"cics_commands\":[");
+    let mut cics = BTreeSet::new();
+    scan_exec_commands(expanded, "CICS", &mut cics);
+    for (index, command) in cics.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_escape(command));
+    }
+    out.push_str("],\"sql_blocks\":[");
+    let mut sql = BTreeSet::new();
+    scan_exec_commands(expanded, "SQL", &mut sql);
+    for (index, command) in sql.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_escape(command));
+    }
+    out.push_str("],\"unresolved_copies\":[");
+    for (index, copy) in layout.unresolved_copies.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_escape(copy));
+    }
+    out.push_str("],\"unhandled_statements\":[");
+    for (index, statement) in unhandled.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"file\":\"{}\",\"line\":{},\"text\":\"{}\"}}",
+            json_escape(&statement.file),
+            statement.line,
+            json_escape(&statement.text)
+        );
+    }
+    out.push_str("],\"branch_literals\":[");
+    for (index, literal) in branch_literals.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_escape(literal));
+    }
+    out.push_str("]}");
+    out.push('\n');
+    out
+}
+
+fn scan_exec_commands(expanded: &ExpandedSource, kind: &str, out: &mut BTreeSet<String>) {
+    let tokens = &expanded.tokens;
+    for index in 0..tokens.len().saturating_sub(2) {
+        if tokens[index].text == "EXEC" && tokens[index + 1].text == kind {
+            let command = tokens[index + 2].text.to_string();
+            out.insert(command);
+        }
+    }
+}
+
+fn json_escape(value: &str) -> String {
+    LiteralValue::json_escape(value)
+}

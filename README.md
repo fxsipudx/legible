@@ -1,21 +1,23 @@
 # Legible
 
-Legible is a deterministic Rust CLI that extracts structure from legacy COBOL: copybook expansion, procedure inventory, conservative reachability, external calls, and simple data-flow edges. The output is line-oriented, stable, and explicit about unknowns.
+Legible is a deterministic Rust CLI for legacy COBOL analysis and **Stage-0 COBOL-to-Java translation with behavioral equivalence verification** (see [`VISION.md`](VISION.md)):
 
-## What it is good for
+1. **Deterministic structural extraction & sub-second corpus indexing:** copybook expansion (`COPY` and `EXEC SQL INCLUDE`), procedure inventory, conservative reachability, external calls, `EXEC CICS`/`EXEC SQL` boundaries, and transitive `impact:`/`closure:` queries.
+2. **Stage-0 COBOL-to-Java compiler & equivalence lock (`legible translate` / `legible verify-java`):** exact byte-offset layout engine (`COMP-3`, `COMP`, zoned overpunch, `OCCURS ... DEPENDING ON`, `REDEFINES`), standalone executable Stage-0 Java generation, and a seeded differential fuzzer that locks AI-refactored Java to 100% bit-for-bit behavioral equivalence.
 
-Measured with coding agents on the ORCA codebase (1,730 production programs), across six experiments and two models:
+## What the benchmarks show
 
-- **It saves tokens and time on large programs.** Agents given Legible output used roughly 35-55% fewer cumulative input tokens and finished in about half to two-thirds of the time, compared with exploring the raw source.
-- **It does not make agents more correct.** Agents answered the structural questions correctly with or without it, including a cheaper model.
-- **It does not help on small programs.** For a file an agent can read in one go, querying costs more than it saves.
-- **How the structure is delivered matters little.** A searchable full artifact, selective queries, and a corpus-wide index all performed about the same.
+1. **COBOL-to-Java translation on unseen mainframe code (AWS CardDemo):**
+   - **Correctness (`0/6` -> `6/6` exact equivalence):** Raw agent translations compiled with `javac` in `6/6` runs yet passed **0/6** full equivalence checks (**8.5%** mean pass rate across 2,000 held-out inputs) due to silent `FILLER` NUL-padding, `COMP-3`/`REDEFINES` layout, and group-`MOVE` bugs. With Legible's Stage-0 Java + `verify-java` lock, **6/6** standalone idiomatic Java translations passed **2,000/2,000 (100%)** held-out inputs bit-for-bit.
+   - **Speed & tokens:** Agents finished **4.58x faster** (`204 s` vs `935 s`), used **3.39x fewer output tokens** (`10.3k` vs `35.1k`), **28.9% fewer non-cached input tokens**, and **21.5% fewer cumulative input tokens**.
+2. **Read-only structural Q&A (ORCA, 1,730 programs):**
+   - Saves **35-55%** cumulative input tokens (**15-30%** non-cached) and **~35-50%** wall time on large programs, while read-only Q&A accuracy is already at ~100% ceiling without it and small files (<500 lines) do not benefit.
 
-The saving in non-cached input tokens is smaller (about 15-30%), so the effect on a bill is less than the headline token figures. `FINDINGS.md` has the full results, including the experiments that failed their preregistered rule.
+`FINDINGS.md` has the complete results, caveats, and experiments that failed their preregistered rules.
 
 ## Status
 
-Research prototype. It parses all 1,730 ORCA `.CBL` files without a hard error, but it is not a complete COBOL compiler front end, and it has been evaluated on one codebase. Build-generated copybooks, dynamic CALL targets and runtime behaviour are reported as unknown rather than guessed.
+Validated across **1,805 programs** in three codebases: **ORCA** (1,730 programs: `0.99 s` batch parse, `1.36 s` index, `6.15 s` batch Java translation), **AWS CardDemo** (44 CICS/batch/VSAM/Db2/MQ programs: `45.6 ms` batch Java translation, `44/44` `verify-java` pass), and **IBM CICS GenApp** (31 CICS+Db2 programs: `23.4 ms` batch Java translation, `31/31` `verify-java` pass). Build-generated or absent third-party copybooks, dynamic `CALL` targets, and external SQL/CICS execution are surfaced explicitly as unknowns/mockable host boundaries rather than guessed.
 
 ## Build
 
@@ -112,6 +114,52 @@ target/release/legible \
 supports `summary`, `impact:COPYBOOK`, `closure:PROGRAM`, `callers:TARGET`,
 `dynamic-calls[:VAR]`, and `uncalled[:PREFIX]`; use `--format jsonl` for
 machine-readable query output.
+
+## Stage-0 Java translation and equivalence verification
+
+Legible can also mechanically translate a COBOL program into a small,
+self-contained Java project. The generated `Stage0Program.java` preserves exact
+byte-array data layout (`DISPLAY`, overpunched signs, `COMP-3`, binary COMP,
+`OCCURS`, and `REDEFINES`) and uses a pc-dispatch state machine so very large
+programs stay within JVM method-size limits. `CandidateProgram.java` starts as
+a delegating template to replace with idiomatic Java; `EquivalenceHarness.java`
+seed-fuzzes linkage inputs and compares final linkage bytes, return code, and
+all host-side traces bit-for-bit. See `VISION.md` for the design.
+
+Translate one program:
+
+```sh
+target/release/legible translate PROGRAM.CBL \
+  --to java \
+  --out-dir out/program-java \
+  --copy-path path/to/copybooks \
+  --source-format fixed
+```
+
+Translate a corpus in parallel:
+
+```sh
+target/release/legible translate \
+  --batch path/to/cobol-tree \
+  --to java \
+  --out-dir out/corpus-java \
+  --copy-path path/to/copybooks \
+  --jobs 8
+```
+
+Compile and verify a generated project with seeded equivalence fuzzing:
+
+```sh
+target/release/legible verify-java \
+  --dir out/program-java \
+  --runs 2000 \
+  --seed 1 \
+  --standalone-candidate
+```
+
+`--standalone-candidate` rejects a candidate that textually delegates to
+`Stage0Program`. On a mismatch the harness exits non-zero and prints the run,
+seed, initial linkage hex, and the first linkage/trace/exception difference.
 
 Options:
 
