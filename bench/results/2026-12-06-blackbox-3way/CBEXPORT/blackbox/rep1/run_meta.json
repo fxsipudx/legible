@@ -1,0 +1,7 @@
+{
+  "program": "CBEXPORT",
+  "condition": "blackbox",
+  "replicate": 1,
+  "prompt_sha256": "369e08fac450dc4b5f2727e91ae61ae8198c41ce3912469493e6daa12e7058bd",
+  "source_sha256": "598e3c9055b96b79266910e080bc24048eb308ee61afc828c06dbade9f501d38"
+}

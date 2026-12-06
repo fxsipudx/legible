@@ -63,6 +63,27 @@ fn translate(program: &Path, out_dir: &Path) -> Output {
     })
 }
 
+fn translate_black_box(program: &Path, out_dir: &Path) -> Output {
+    run({
+        let mut command = Command::new(legible_bin());
+        command
+            .arg("translate")
+            .arg(program)
+            .arg("--to")
+            .arg("java")
+            .arg("--out-dir")
+            .arg(out_dir)
+            .arg("--source-format")
+            .arg("fixed")
+            .arg("--black-box")
+            .arg("--javac")
+            .arg(java_tool("javac"))
+            .arg("--jar")
+            .arg(java_tool("jar"));
+        command
+    })
+}
+
 fn verify_java(out_dir: &Path, runs: u32, standalone: bool) -> Output {
     let mut command = Command::new(legible_bin());
     command
@@ -190,6 +211,129 @@ public class CandidateProgram implements ProgramContract {
   }
 }
 "#;
+
+#[test]
+fn black_box_mode_hides_stage0_compiles_against_oracle_jar_and_catches_bugs() {
+    let dir = temp_dir("black-box");
+    let program = dir.join("NASTY.CBL");
+    let out_dir = dir.join("out");
+    fs::write(&program, NASTY_COBOL).unwrap();
+
+    let normal_output = translate(&program, &out_dir);
+    assert_success(&normal_output, "initial non-black-box translate failed");
+    let normal_verify = verify_java(&out_dir, 1, false);
+    assert_success(&normal_verify, "initial non-black-box verify failed");
+
+    let output = translate_black_box(&program, &out_dir);
+    assert_success(&output, "black-box translate NASTY failed");
+
+    assert!(out_dir.join("oracle.jar").is_file());
+    assert!(out_dir.join("layout.txt").is_file());
+    for hidden in [
+        "Stage0Program.java",
+        "EquivalenceHarness.java",
+        "manifest.json",
+    ] {
+        assert!(
+            !out_dir.join(hidden).exists(),
+            "{hidden} must not be present in black-box output"
+        );
+    }
+    assert!(!out_dir.join(".oracle_build").exists());
+    let layout = fs::read_to_string(out_dir.join("layout.txt")).unwrap();
+    assert!(
+        layout.len() < 2_500,
+        "layout.txt is too large: {} bytes",
+        layout.len()
+    );
+    assert!(layout.lines().count() < 80, "layout.txt is not compact");
+    assert!(layout.contains("program=NASTY linkage=LK-PARAMS:35"));
+    assert!(layout.contains("LK-RESULT-PACKED"));
+    assert!(!layout.contains("DFHPF1"), "implicit CICS constants leaked");
+
+    let contract = fs::read_to_string(out_dir.join("ProgramContract.java")).unwrap();
+    assert!(contract.contains("public interface ProgramContract"));
+    assert!(contract.contains("final class ProgramContext"));
+    assert!(contract.contains("class HostEnv"));
+    assert!(contract.contains("final class DiskHostEnv"));
+    assert!(!contract.contains("final class Codec"));
+    let stub = fs::read_to_string(out_dir.join("CandidateProgram.java")).unwrap();
+    assert!(stub.contains("UnsupportedOperationException"));
+    assert!(!stub.contains("Stage0Program"));
+
+    let jar_listing = run({
+        let mut command = Command::new(java_tool("jar"));
+        command.arg("tf").arg(out_dir.join("oracle.jar"));
+        command
+    });
+    assert_success(&jar_listing, "jar tf failed");
+    let jar_listing = String::from_utf8_lossy(&jar_listing.stdout);
+    assert!(jar_listing.contains("Stage0Program.class"));
+    assert!(jar_listing.contains("EquivalenceHarness.class"));
+    assert!(!jar_listing.contains("CandidateProgram.class"));
+
+    let assert_concise = |output: &Output| {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("verify-java status=mismatch run=") && stdout.contains(" seed=1"),
+            "missing concise mismatch status\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("initial-linkage="), "missing compact input");
+        let lines = stdout.lines().collect::<Vec<_>>();
+        assert!(
+            lines.len() <= 6,
+            "concise mismatch has {} lines:\n{stdout}",
+            lines.len()
+        );
+        for line in lines {
+            assert!(
+                line.chars().count() <= 320,
+                "concise mismatch line is too long ({} chars): {line}",
+                line.chars().count()
+            );
+        }
+    };
+
+    let initial_stub = verify_java(&out_dir, 200, true);
+    assert!(
+        !initial_stub.status.success(),
+        "unimplemented black-box stub unexpectedly passed"
+    );
+    assert_concise(&initial_stub);
+
+    fs::write(out_dir.join("CandidateProgram.java"), NASTY_CANDIDATE).unwrap();
+    let verified = verify_java(&out_dir, 200, true);
+    assert_success(&verified, "correct candidate failed black-box verification");
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("verify-java status=ok runs=200"));
+
+    let buggy = NASTY_CANDIDATE.replace(
+        "CobolRuntime.writeComp3(p, 8, 4, 7, 2, true, quotient, false);",
+        "CobolRuntime.writeComp3(p, 8, 4, 7, 2, true, quotient, true);",
+    );
+    assert_ne!(buggy, NASTY_CANDIDATE);
+    fs::write(out_dir.join("CandidateProgram.java"), buggy).unwrap();
+    let caught = verify_java(&out_dir, 200, true);
+    assert!(!caught.status.success(), "black-box oracle missed a bug");
+    assert_concise(&caught);
+
+    fs::write(
+        out_dir.join("CandidateProgram.java"),
+        "public class CandidateProgram implements ProgramContract {\n  public void execute(ProgramContext ctx) { new Stage0Program().execute(ctx); }\n}\n",
+    )
+    .unwrap();
+    let delegated = verify_java(&out_dir, 10, true);
+    assert!(
+        !delegated.status.success(),
+        "delegating candidate was accepted in black-box mode"
+    );
+    assert!(
+        String::from_utf8_lossy(&delegated.stderr).contains("trivial delegation is forbidden"),
+        "missing standalone rejection\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&delegated.stdout),
+        String::from_utf8_lossy(&delegated.stderr)
+    );
+}
 
 #[test]
 fn comp3_binary_rounding_redefines_and_candidate_negative_verification() {

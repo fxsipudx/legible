@@ -123,7 +123,7 @@ def strip_codec_from_contract(contract_text):
 def expose_grader_hooks(harness_text):
     text = re.sub(
         r"private static ProgramContext makeContext\(",
-        "static ProgramContext makeContextForGrader(long seed) { return makeContext(seed); }\n  private static ProgramContext makeContext(",
+        "static ProgramContext makeContextForGrader(long seed) { return makeContext(seed, true); }\n  private static ProgramContext makeContext(",
         harness_text,
         count=1,
     )
@@ -179,11 +179,12 @@ Runtime & HostEnv contract (defined in `ProgramContract.java` and `CobolRuntime.
 - Display: `ctx.env.display(text)`
 - Current date (`FUNCTION CURRENT-DATE`): `ctx.env.currentDate()` (21-char COBOL timestamp string; NEVER use system wall-clock time).
 - OpenJDK `javac` and `java` are at `/opt/homebrew/opt/openjdk/bin/` (pass `-J-XX:-UsePerfData` to `javac` and `-XX:-UsePerfData` to `java`).
+- Web and network tools (`web_search`, `webfetch`, `curl`) are disabled in this sandbox; do NOT call them.
 
 Strict requirements:
 - Write clean, structured, human-readable Java methods and local state in `CandidateProgram.java`.
 - Do NOT reference `Stage0Program` and do NOT copy/emit a `switch (pc)` / `PerformFrame` / `ExecState` / `runRange(` / `st.mem(` paragraph state machine.
-- Do NOT modify `CobolRuntime.java` or `ProgramContract.java` (grading uses fresh copies of all other files and tests ONLY your `CandidateProgram.java` across 2,000 held-out inputs!)."""
+- Do NOT modify `CobolRuntime.java` or `ProgramContract.java` (grading uses fresh copies of all other files and tests ONLY your `CandidateProgram.java` across 2,000 held-out valid inputs!)."""
 
     if condition == "raw":
         materials = (
@@ -198,8 +199,19 @@ Strict requirements:
             "`Stage0Program.java` (deterministic mechanical reference), `EquivalenceHarness.java`, and `tools/legible`.\n"
             "Workflow: inspect `manifest.json` and `Stage0Program.java` to understand exact byte offsets and edge-case semantics without guessing, "
             "write clean structured idiomatic Java in `CandidateProgram.java`, and run:\n"
-            "  `tools/legible verify-java --dir . --runs 500 --seed 1 --standalone-candidate`\n"
+            "  `tools/legible verify-java --dir . --runs 500 --seed 1 --valid-only --standalone-candidate`\n"
             "until it passes with `status=ok` and 0 mismatches!"
+        )
+    elif condition == "blackbox":
+        materials = (
+            f"Available materials: raw COBOL source at `src/{program}.cbl`, resolved copybooks under `copybooks/`, "
+            "`CobolRuntime.java`, `ProgramContract.java`, compact byte-offset summary `layout.txt`, precompiled `oracle.jar`, and `tools/legible`.\n"
+            "Workflow: read `src/{program}.cbl` and `layout.txt` (exact byte offsets, lengths, PICs, COMP-3/REDEFINES), "
+            "write clean structured idiomatic Java directly in `CandidateProgram.java`, and run the black-box verifier:\n"
+            "  `tools/legible verify-java --dir . --runs 500 --seed 1 --valid-only --standalone-candidate`\n"
+            "until it passes with `status=ok`! Note: `tools/legible` in this environment ONLY supports `verify-java` — "
+            "translation/reference generation is not available, so do not attempt it. Do NOT inspect, decompile, or "
+            "disassemble `oracle.jar` — rely on the COBOL source, `layout.txt`, and `verify-java`'s counterexamples."
         )
     else:
         raise ValueError(condition)
@@ -247,10 +259,14 @@ def prepare(args):
         for cp in spec_info["copy_paths"]:
             cmd.extend(["--copy-path", str(cp)])
         subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        bb_dir = out / "_reference_bb" / program
+        bb_dir.mkdir(parents=True)
+        bb_cmd = cmd[:cmd.index("--out-dir") + 1] + [str(bb_dir), "--black-box"] + cmd[cmd.index("--out-dir") + 2:]
+        subprocess.run(bb_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         manifest = json.loads((ref_dir / "manifest.json").read_text(encoding="utf-8"))
         copies = resolved_copybooks(legible, spec_info["source"], spec_info["copy_paths"])
 
-        for condition in ("raw", "legible"):
+        for condition in ("raw", "legible", "blackbox"):
             for rep in range(1, args.replicates + 1):
                 wdir = out / program / condition / f"rep{rep}"
                 (wdir / "src").mkdir(parents=True)
@@ -262,13 +278,32 @@ def prepare(args):
                 if condition == "raw":
                     raw_contract = strip_codec_from_contract((ref_dir / "ProgramContract.java").read_text(encoding="utf-8"))
                     (wdir / "ProgramContract.java").write_text(raw_contract, encoding="utf-8")
-                else:
+                elif condition == "legible":
                     shutil.copy2(ref_dir / "ProgramContract.java", wdir / "ProgramContract.java")
                     shutil.copy2(ref_dir / "Stage0Program.java", wdir / "Stage0Program.java")
                     shutil.copy2(ref_dir / "EquivalenceHarness.java", wdir / "EquivalenceHarness.java")
                     shutil.copy2(ref_dir / "manifest.json", wdir / "manifest.json")
                     (wdir / "tools").mkdir()
                     shutil.copy2(legible, wdir / "tools" / "legible")
+                elif condition == "blackbox":
+                    shutil.copy2(bb_dir / "ProgramContract.java", wdir / "ProgramContract.java")
+                    shutil.copy2(bb_dir / "layout.txt", wdir / "layout.txt")
+                    shutil.copy2(bb_dir / "oracle.jar", wdir / "oracle.jar")
+                    (wdir / "tools").mkdir()
+                    # Verifier-only shim: the workspace must not expose `translate`, or the
+                    # agent regenerates the verbose Stage0Program reference and the black-box
+                    # measurement is invalidated. The real binary is hidden under a dot name.
+                    shutil.copy2(legible, wdir / "tools" / ".legible-core")
+                    shim = (
+                        "#!/bin/sh\n"
+                        "# Black-box verifier-only interface. Translation/reference generation\n"
+                        "# is not available in this environment.\n"
+                        'if [ "$1" = "verify-java" ]; then shift; fi\n'
+                        'exec "$(dirname "$0")/.legible-core" verify-java "$@"\n'
+                    )
+                    shim_path = wdir / "tools" / "legible"
+                    shim_path.write_text(shim, encoding="utf-8")
+                    shim_path.chmod(0o755)
                 (wdir / "CandidateProgram.java").write_text(CANDIDATE_STUB, encoding="utf-8")
                 prompt = build_prompt(program, condition, manifest)
                 (wdir / "prompt.md").write_text(prompt, encoding="utf-8")
@@ -280,7 +315,7 @@ def prepare(args):
                     "source_sha256": bench.sha256_file(wdir / "src" / f"{program}.cbl"),
                 }
                 (wdir / "run_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(f"prepared {len(UNSEEN_PROGRAMS) * 2 * args.replicates} runs under {out}")
+    print(f"prepared {len(UNSEEN_PROGRAMS) * 3 * args.replicates} runs under {out}")
 
 
 def run_one_devin(workdir, output_root, devin_bin, model, timeout_seconds=1800):

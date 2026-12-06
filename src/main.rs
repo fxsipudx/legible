@@ -11,9 +11,9 @@ fn usage() -> ! {
     eprintln!("  legible --batch DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--format text|jsonl] [--jobs N]");
     eprintln!("  legible --index DIR --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N]");
     eprintln!("  legible --index-dir DIR --index-query QUERY [--index-query QUERY]... [--format text|jsonl] [--out FILE]");
-    eprintln!("  legible translate <program.cbl> --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--package PKG]");
-    eprintln!("  legible translate --batch DIR --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N]");
-    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--javac PATH] [--java PATH]");
+    eprintln!("  legible translate <program.cbl> --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--package PKG] [--black-box] [--javac PATH] [--jar PATH]");
+    eprintln!("  legible translate --batch DIR --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N] [--black-box] [--javac PATH] [--jar PATH]");
+    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--concise] [--javac PATH] [--java PATH]");
     process::exit(2);
 }
 
@@ -360,6 +360,9 @@ fn run_translate_cli(args: &[String]) -> ! {
     let mut encoding = "auto".to_string();
     let mut package: Option<String> = None;
     let mut to: Option<String> = None;
+    let mut black_box = false;
+    let mut javac: Option<PathBuf> = None;
+    let mut jar: Option<PathBuf> = None;
     let mut jobs = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(4);
@@ -414,6 +417,21 @@ fn run_translate_cli(args: &[String]) -> ! {
                     usage();
                 }
                 package = Some(args[i].clone());
+            }
+            "--black-box" => black_box = true,
+            "--javac" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                javac = Some(PathBuf::from(&args[i]));
+            }
+            "--jar" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                jar = Some(PathBuf::from(&args[i]));
             }
             "--jobs" | "-j" => {
                 i += 1;
@@ -471,6 +489,9 @@ fn run_translate_cli(args: &[String]) -> ! {
             source_format: &source_format,
             encoding: &encoding,
             jobs,
+            black_box,
+            javac: javac.as_deref(),
+            jar: jar.as_deref(),
         };
         match javagen::run_translate_batch(&options) {
             Ok((_, errors, _)) => process::exit(if errors == 0 { 0 } else { 1 }),
@@ -492,6 +513,9 @@ fn run_translate_cli(args: &[String]) -> ! {
         source_format: &source_format,
         encoding: &encoding,
         package: package.as_deref(),
+        black_box,
+        javac: javac.as_deref(),
+        jar: jar.as_deref(),
     };
     match javagen::translate_one(&options) {
         Ok(result) => {
@@ -520,6 +544,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     let mut seed = 1u64;
     let mut standalone = false;
     let mut valid_only = false;
+    let mut concise = false;
     let mut javac: Option<PathBuf> = None;
     let mut java: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -554,6 +579,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
             }
             "--standalone-candidate" => standalone = true,
             "--valid-only" => valid_only = true,
+            "--concise" => concise = true,
             "--javac" => {
                 i += 1;
                 if i >= args.len() {
@@ -622,14 +648,26 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     }
     let javac = javac.unwrap_or_else(|| discover_tool("javac"));
     let java = java.unwrap_or_else(|| discover_tool("java"));
+    let oracle = dir.join("oracle.jar");
+    let has_oracle = oracle.is_file();
+    concise = concise || has_oracle;
     let classes = dir.join("classes");
     if let Err(err) = std::fs::create_dir_all(&classes) {
         eprintln!("verify-java: {}: {err}", classes.display());
         process::exit(1);
     }
+    if has_oracle {
+        if let Err(err) = remove_stale_oracle_classes(&classes) {
+            eprintln!("verify-java: {}: {err}", classes.display());
+            process::exit(1);
+        }
+    }
     let mut compile = process::Command::new(&javac);
+    compile.arg("-J-XX:-UsePerfData");
+    if has_oracle {
+        compile.arg("-cp").arg(&oracle);
+    }
     compile
-        .arg("-J-XX:-UsePerfData")
         .arg("-d")
         .arg(&classes)
         .args(&sources)
@@ -646,15 +684,21 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         eprintln!("verify-java status=error phase=javac");
         process::exit(1);
     }
-    let package = detect_java_package(&dir.join("EquivalenceHarness.java"));
+    let package = sources.iter().find_map(detect_java_package);
     let main_class = package
         .as_ref()
         .map(|package| format!("{package}.EquivalenceHarness"))
         .unwrap_or_else(|| "EquivalenceHarness".to_string());
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let class_path = if has_oracle {
+        format!("{}{}{}", classes.display(), separator, oracle.display())
+    } else {
+        classes.display().to_string()
+    };
     let run_out = match process::Command::new(&java)
         .arg("-XX:-UsePerfData")
         .arg("-cp")
-        .arg(&classes)
+        .arg(&class_path)
         .arg(main_class)
         .arg("--runs")
         .arg(runs.to_string())
@@ -670,9 +714,163 @@ fn run_verify_java_cli(args: &[String]) -> ! {
             process::exit(1);
         }
     };
-    print!("{}", String::from_utf8_lossy(&run_out.stdout));
-    eprint!("{}", String::from_utf8_lossy(&run_out.stderr));
+    let stdout = maybe_concise_verify_output(&String::from_utf8_lossy(&run_out.stdout), concise);
+    let stderr = maybe_concise_verify_output(&String::from_utf8_lossy(&run_out.stderr), concise);
+    print!("{stdout}");
+    eprint!("{stderr}");
     process::exit(run_out.status.code().unwrap_or(1));
+}
+
+fn remove_stale_oracle_classes(dir: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            remove_stale_oracle_classes(&path)?;
+            continue;
+        }
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "class")
+        {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        if file_name.starts_with("Stage0Program")
+            || file_name.starts_with("EquivalenceHarness")
+            || file_name.starts_with("DiskRunner")
+        {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn maybe_concise_verify_output(output: &str, concise: bool) -> String {
+    if !concise || !output.contains("verify-java status=mismatch") {
+        return output.to_string();
+    }
+    let original_lines = output.lines().count();
+    let mut rendered = Vec::new();
+    if let Some(status) = output
+        .lines()
+        .find(|line| line.starts_with("verify-java status=mismatch"))
+    {
+        rendered.push(truncate_verify_line(status, 320));
+    }
+    if let Some(initial) = output
+        .lines()
+        .find_map(|line| line.strip_prefix("initial-linkage="))
+    {
+        let total_chars = initial.chars().count();
+        let mut compact = initial.chars().take(160).collect::<String>();
+        if total_chars > 160 {
+            compact.push_str("...");
+        }
+        rendered.push(truncate_verify_line(
+            &format!("initial-linkage={compact} len={total_chars}"),
+            320,
+        ));
+    }
+    let first_outcome_mismatch = output
+        .lines()
+        .find(|line| line.starts_with("error ") || line.starts_with("return-code "));
+    if let Some(mismatch) = first_outcome_mismatch {
+        rendered.push(truncate_verify_line(mismatch, 320));
+    }
+    let first_data_mismatch = output
+        .lines()
+        .find(|line| line.starts_with("linkage ") || line.starts_with("trace["));
+    if let Some(mismatch) = first_data_mismatch {
+        rendered.push(truncate_verify_line(mismatch, 320));
+        if let Some(ascii) = ascii_preview_for_mismatch(mismatch) {
+            rendered.push(truncate_verify_line(&ascii, 320));
+        }
+    }
+    if rendered.len() < 6 && original_lines > rendered.len() {
+        rendered.push(format!(
+            "concise=true omitted-lines={}",
+            original_lines.saturating_sub(rendered.len())
+        ));
+    }
+    let mut out = rendered.into_iter().take(6).collect::<Vec<_>>().join("\n");
+    out.push('\n');
+    out
+}
+
+fn truncate_verify_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
+        return line.to_string();
+    }
+    let mut out = line
+        .chars()
+        .take(max_chars.saturating_sub(3))
+        .collect::<String>();
+    out.push_str("...");
+    out
+}
+
+fn ascii_preview_for_mismatch(line: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for label in ["stage=", "candidate="] {
+        let Some(position) = line.find(label) else {
+            continue;
+        };
+        let rest = &line[position + label.len()..];
+        let token = rest.split_whitespace().next().unwrap_or("");
+        let Some(bytes) = decode_hex_prefix(token) else {
+            continue;
+        };
+        if bytes.len() < 4 {
+            continue;
+        }
+        let printable = bytes
+            .iter()
+            .filter(|byte| matches!(byte, 0x20..=0x7e))
+            .count();
+        if printable == 0 {
+            continue;
+        }
+        let preview = bytes
+            .iter()
+            .take(80)
+            .map(|byte| {
+                if matches!(byte, 0x20..=0x7e) {
+                    *byte as char
+                } else {
+                    '.'
+                }
+            })
+            .collect::<String>();
+        let name = label.trim_end_matches('=');
+        let suffix = if bytes.len() > 80 { "..." } else { "" };
+        parts.push(format!("{name}='{preview}{suffix}'"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("ascii {}", parts.join(" ")))
+    }
+}
+
+fn decode_hex_prefix(token: &str) -> Option<Vec<u8>> {
+    let hex_len = token
+        .bytes()
+        .take_while(|byte| byte.is_ascii_hexdigit())
+        .count();
+    if hex_len < 2 || hex_len % 2 != 0 {
+        return None;
+    }
+    let hex = &token[..hex_len];
+    let mut out = Vec::with_capacity(hex_len / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        out.push(((high << 4) | low) as u8);
+    }
+    Some(out)
 }
 
 fn discover_tool(name: &str) -> PathBuf {

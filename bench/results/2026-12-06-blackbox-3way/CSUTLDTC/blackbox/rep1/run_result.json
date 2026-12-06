@@ -1,0 +1,48 @@
+{
+  "runner": "devin",
+  "requested_model": "swe-2-1-medium",
+  "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+  "exit_status": 0,
+  "elapsed_seconds": 427.7541501522064,
+  "metrics": {
+    "atif_schema_version": "ATIF-v1.7",
+    "atif_sha256": "17b3c10fb61757c24975aed251a7740c23c3165a498d5e8e2a30e729c5c3b6b5",
+    "input_tokens": 809679,
+    "output_tokens": 12389,
+    "cached_tokens": 667136,
+    "total_steps": 33,
+    "served_model_names": [
+      "SWE-2.1 Medium",
+      "swe-2-1-medium"
+    ],
+    "tool_calls": {
+      "todo_write": 4,
+      "exec": 11,
+      "read": 5,
+      "write": 1,
+      "edit": 2
+    },
+    "files_read": [
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-0ipfawlr/workspace/CandidateProgram.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-0ipfawlr/workspace/CobolRuntime.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-0ipfawlr/workspace/ProgramContract.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-0ipfawlr/workspace/layout.txt",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-0ipfawlr/workspace/src/CSUTLDTC.cbl"
+    ],
+    "artifact_opened": true,
+    "legible_used": true,
+    "security_audit": {
+      "web_tool_calls": 0,
+      "network_command_calls": 0,
+      "denied_root_references": 0,
+      "parent_traversal_references": 0
+    },
+    "final_metrics": {
+      "total_prompt_tokens": 809679,
+      "total_completion_tokens": 12389,
+      "total_cached_tokens": 667136,
+      "total_steps": 33
+    }
+  },
+  "error": null
+}

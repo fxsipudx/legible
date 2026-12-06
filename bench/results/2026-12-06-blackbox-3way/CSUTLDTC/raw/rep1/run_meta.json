@@ -1,0 +1,7 @@
+{
+  "program": "CSUTLDTC",
+  "condition": "raw",
+  "replicate": 1,
+  "prompt_sha256": "4ba65c26581e2a60487b6df576844e9a3a4ee99dc2a2727402e1fe619d653368",
+  "source_sha256": "58c165dcfc3927232c02c152c673e3dee551587b85e7fe56ca67325c980eebb6"
+}

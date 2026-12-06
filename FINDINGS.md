@@ -279,6 +279,32 @@ Conclusions from the cross-model check:
 2. **An imperfect Stage-0 can contaminate a fast model:** `claude-sonnet-5-5-medium` solved the 513-line `OFACSCRN` module from raw COBOL + 5 `cobc` smoke tests in **134 s** (`20` steps, `672k` cumulative input tokens) at **200/200 (100%)**. When handed the buggy `Stage0Program` (`0/200`), it fixed the cases covered by `SmokeTests` (`5/5`) but inherited one subtle Stage-0 edge case (`197/200` = `98.5%`) and spent `+30 s` / `+80%` cumulative tokens reconciling the two.
 3. **Clear product boundary:** When `cobc` compiles a standalone COBOL module natively, generating `cobc`-backed golden tests + byte-offset `Codec` wrappers directly is strictly better than putting an unverified Stage-0 translation in context. Stage-0 Java earns its keep specifically on **non-`cobc` mainframe code** (`EXEC CICS`, `EXEC SQL`, VSAM, z/OS batch) where no offline COBOL executable exists to generate golden I/O.
 
+### `--black-box` mode: precompiled `oracle.jar` + compact `layout.txt` (3-way token & contamination ablation)
+
+To test whether hiding `Stage0Program.java` and `manifest.json` saves context tokens while preserving `100%` accuracy (and eliminating Stage-0 source contamination), `legible translate --black-box` emits only a compact `layout.txt` (~6–10 KB, synthetic `DFH*`/`EIB*`/`SQLCA` registers stripped), a precompiled `oracle.jar`, and a concise `≤ 6`-line `verify-java` counterexample printer. In the benchmark workspace, `tools/legible` is wrapped in a verifier-only shim so the agent physically cannot invoke `translate` to regenerate `Stage0Program.java` (discovered in a pilot run where one agent explicitly tried to bypass the black box).
+
+Controlled 3-way run on `swe-2-1-medium` across `CBACT01C`, `CBEXPORT`, and `CSUTLDTC` (`bench/results/2026-12-06-blackbox-3way/summary.json`, 2,000 held-out valid-domain inputs per program, `--seed 99999`):
+
+| condition | 100% exact | held-out pass mean | noncached input mean | cumulative input mean | output tokens mean | steps mean | wall seconds mean |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `raw` | `0/3` (`0%`) | `8.42%` | 127,058 | **893,757** | 30,312 | 28.0 | 853.9 |
+| `legible` (verbose `Stage0Program.java`) | **`3/3` (`100%`)** | **`100.00%`** | 106,662 | 976,518 | **11,515** | **26.0** | **260.9** |
+| `blackbox` (`oracle.jar` + `layout.txt`) | **`3/3` (`100%`)** | **`100.00%`** | **97,667** | 1,414,787 | 18,065 | 38.3 | 484.3 |
+
+Per-program breakdown:
+
+| program | condition | held-out pass | noncached input | cumulative input | output tokens | steps | wall seconds |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `CBACT01C` | `raw` / `legible` / `blackbox` | `25.15%` / **`100%`** / **`100%`** | 91,027 / 90,971 / **66,096** | 1,422,195 / **847,867** / 1,685,488 | 43,845 / **11,296** / 19,132 | 34 / **22** / 43 | 1,151 / **251** / 441 |
+| `CBEXPORT` | `raw` / `legible` / `blackbox` | `0.10%` / **`100%`** / **`100%`** | 236,631 / 106,595 / **84,361** | **734,295** / 1,472,867 / 1,749,193 | 29,189 / **15,786** / 22,674 | **26** / 31 / 39 | 995 / **269** / 584 |
+| `CSUTLDTC` | `raw` / `legible` / `blackbox` | `0.00%` / **`100%`** / **`100%`** | **53,516** / 122,419 / 142,543 | **524,780** / 608,819 / 809,679 | 17,902 / **7,462** / 12,389 | **24** / 25 / 33 | 416 / **262** / 428 |
+
+What the ablation shows:
+
+1. **Zero Stage-0 source exposure still achieves `3/3` (`100%`) byte-exact equivalence** (`raw` again got `0/3`, reproducing the exact `25.15%` / `0.10%` / `0.00%` failures), while remaining **`1.76×` faster** (`484 s` vs `854 s`) and using **`40.4%` fewer output tokens** (`18,065` vs `30,312`) and **`23.1%` fewer noncached input tokens** (`97,667` vs `127,058`) than `raw`.
+2. **Noncached input dropped (`-8.4%` overall vs verbose `legible`, and `-27.3%` / `-20.9%` on the two larger batch programs `CBACT01C` and `CBEXPORT`), *but* cumulative cached input rose `+44.9%` (`1.41M` vs `977k`):** without `Stage0Program.java` as a literal cheat sheet for subtle COBOL edge cases (`INITIALIZE` FILLER retention, `OCCURS DEPENDING ON` buffer mutation, `COMP-3` formatting), `swe-2-1-medium` needed **`+12.3` extra `edit -> verify-java` debug turns** (`38.3` vs `26.0` steps), and `N` extra turns multiply cached history linearly even when per-turn context is smaller.
+3. **Practical rule for the two modes:** `--black-box` is the **clean-room / anti-contamination mode** (guarantees genuinely authored Java from COBOL source alone, prevents inheriting Stage-0 edge-case quirks on strong models like Sonnet 5.5, and cuts noncached prompt bytes on large files); default verbose mode is faster when Stage-0 is trusted (`0` unhandled statements) because reading mechanical edge-case code once beats discovering 4–5 edge cases one counterexample per turn.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

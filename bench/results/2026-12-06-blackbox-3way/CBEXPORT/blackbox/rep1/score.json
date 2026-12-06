@@ -1,0 +1,9 @@
+{
+  "compiles": true,
+  "standalone_clean": true,
+  "passed_runs": 2000,
+  "total_runs": 2000,
+  "pass_rate": 1.0,
+  "exact_100pct": true,
+  "first_diff": null
+}

@@ -138,6 +138,16 @@ target/release/legible translate PROGRAM.CBL \
   --source-format fixed
 ```
 
+Translate one program in **black-box verifier mode** (`--black-box` precompiles `Stage0Program` + `EquivalenceHarness` into `oracle.jar`, emits a compact `layout.txt` byte-offset table, and hides `Stage0Program.java` / `manifest.json` so AI agents write clean-room Java from COBOL source alone):
+
+```sh
+target/release/legible translate PROGRAM.CBL \
+  --to java \
+  --black-box \
+  --out-dir out/program-blackbox \
+  --copy-path path/to/copybooks
+```
+
 Translate a corpus in parallel:
 
 ```sh

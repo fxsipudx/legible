@@ -5,7 +5,8 @@
 //! manifest and emitted as a runtime `UNHANDLED` event while still producing valid Java.
 
 use crate::layout::{
-    canonical_name, parse_layout, Layout, LiteralValue, PicCategory, SectionKind, Usage,
+    canonical_name, parse_layout, ConditionValue, Layout, LiteralValue, PicCategory, SectionKind,
+    Usage,
 };
 use crate::model::{ExpandedSource, Token, TokenKind};
 use crate::{parse, source};
@@ -13,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -25,6 +27,9 @@ pub struct TranslateOptions<'a> {
     pub source_format: &'a str,
     pub encoding: &'a str,
     pub package: Option<&'a str>,
+    pub black_box: bool,
+    pub javac: Option<&'a Path>,
+    pub jar: Option<&'a Path>,
 }
 
 pub struct BatchTranslateOptions<'a> {
@@ -34,6 +39,9 @@ pub struct BatchTranslateOptions<'a> {
     pub source_format: &'a str,
     pub encoding: &'a str,
     pub jobs: usize,
+    pub black_box: bool,
+    pub javac: Option<&'a Path>,
+    pub jar: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +79,7 @@ fn translate_expanded(
     let project = JavaProject::compile(&expanded, &structural, &layout, options);
     fs::create_dir_all(options.out_dir)
         .map_err(|err| format!("{}: {err}", options.out_dir.display()))?;
-    let mut files_written = 0usize;
-    for (name, contents) in project.files() {
-        fs::write(options.out_dir.join(name), contents)
-            .map_err(|err| format!("{}: {err}", options.out_dir.join(name).display()))?;
-        files_written += 1;
-    }
+    let files_written = write_project_output(options, &project)?;
     Ok(TranslateResult {
         program_id,
         out_dir: options.out_dir.to_path_buf(),
@@ -84,6 +87,238 @@ fn translate_expanded(
         unhandled: project.unhandled.len(),
         files_written,
     })
+}
+
+fn write_project_output(
+    options: &TranslateOptions<'_>,
+    project: &JavaProject,
+) -> Result<usize, String> {
+    if options.black_box {
+        return write_black_box_project(options, project);
+    }
+    let mut files_written = 0usize;
+    for (name, contents) in project.files() {
+        fs::write(options.out_dir.join(name), contents)
+            .map_err(|err| format!("{}: {err}", options.out_dir.join(name).display()))?;
+        files_written += 1;
+    }
+    Ok(files_written)
+}
+
+fn project_file<'a>(project: &'a JavaProject, wanted: &str) -> Result<&'a str, String> {
+    project
+        .files()
+        .find(|(name, _)| *name == wanted)
+        .map(|(_, contents)| contents)
+        .ok_or_else(|| format!("internal error: generated file {wanted} is missing"))
+}
+
+fn write_black_box_project(
+    options: &TranslateOptions<'_>,
+    project: &JavaProject,
+) -> Result<usize, String> {
+    let out_dir = options.out_dir;
+    let build_dir = out_dir.join(".oracle_build");
+    if build_dir.exists() {
+        fs::remove_dir_all(&build_dir).map_err(|err| format!("{}: {err}", build_dir.display()))?;
+    }
+    fs::create_dir_all(&build_dir).map_err(|err| format!("{}: {err}", build_dir.display()))?;
+
+    let build_result = build_oracle_jar(options, project, &build_dir, out_dir);
+    let cleanup_result = fs::remove_dir_all(&build_dir);
+    build_result?;
+    cleanup_result.map_err(|err| format!("{}: {err}", build_dir.display()))?;
+
+    for stale in [
+        "Stage0Program.java",
+        "EquivalenceHarness.java",
+        "manifest.json",
+    ] {
+        let path = out_dir.join(stale);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", path.display())),
+        }
+    }
+
+    let runtime = project_file(project, "CobolRuntime.java")?;
+    let contract = black_box_contract(project_file(project, "ProgramContract.java")?);
+    let candidate = project_file(project, "CandidateProgram.java")?;
+    for (name, contents) in [
+        ("CobolRuntime.java", runtime),
+        ("ProgramContract.java", contract.as_str()),
+        ("CandidateProgram.java", candidate),
+        ("layout.txt", project.layout_txt.as_str()),
+    ] {
+        fs::write(out_dir.join(name), contents)
+            .map_err(|err| format!("{}: {err}", out_dir.join(name).display()))?;
+    }
+    Ok(5)
+}
+
+fn build_oracle_jar(
+    options: &TranslateOptions<'_>,
+    project: &JavaProject,
+    build_dir: &Path,
+    out_dir: &Path,
+) -> Result<(), String> {
+    let build_dir = build_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", build_dir.display()))?;
+    let out_dir = out_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", out_dir.display()))?;
+    let build_dir = build_dir.as_path();
+    let out_dir = out_dir.as_path();
+    for (name, contents) in project.files() {
+        fs::write(build_dir.join(name), contents)
+            .map_err(|err| format!("{}: {err}", build_dir.join(name).display()))?;
+    }
+    let classes = build_dir.join("classes");
+    fs::create_dir_all(&classes).map_err(|err| format!("{}: {err}", classes.display()))?;
+
+    let javac = resolve_java_tool(options.javac, "javac");
+    if !javac.is_file() {
+        return Err(format!("black-box javac not found: {}", javac.display()));
+    }
+    let jar = resolve_java_tool(options.jar, "jar");
+    if !jar.is_file() {
+        return Err(format!("black-box jar not found: {}", jar.display()));
+    }
+
+    let source_names = [
+        "CobolRuntime.java",
+        "ProgramContract.java",
+        "Stage0Program.java",
+        "CandidateProgram.java",
+        "EquivalenceHarness.java",
+    ];
+    let mut compile = Command::new(&javac);
+    compile
+        .arg("-J-XX:-UsePerfData")
+        .arg("-d")
+        .arg(&classes)
+        .args(source_names)
+        .current_dir(build_dir);
+    let compile_out = compile
+        .output()
+        .map_err(|err| format!("failed to execute {}: {err}", javac.display()))?;
+    if !compile_out.status.success() {
+        return Err(format!(
+            "black-box javac failed: {}",
+            truncate_text(String::from_utf8_lossy(&compile_out.stderr).trim(), 4000)
+        ));
+    }
+
+    let mut oracle_classes = Vec::new();
+    collect_oracle_class_files(&classes, &classes, &mut oracle_classes)?;
+    if oracle_classes.is_empty() {
+        return Err("black-box javac produced no oracle classes".into());
+    }
+    oracle_classes.sort();
+
+    let oracle = out_dir.join("oracle.jar");
+    match fs::remove_file(&oracle) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", oracle.display())),
+    }
+    let mut package = Command::new(&jar);
+    package.arg("--create").arg("--file").arg(&oracle);
+    for class_file in &oracle_classes {
+        package.arg("-C").arg(&classes).arg(class_file);
+    }
+    package.current_dir(build_dir);
+    let package_out = package
+        .output()
+        .map_err(|err| format!("failed to execute {}: {err}", jar.display()))?;
+    if !package_out.status.success() {
+        return Err(format!(
+            "black-box jar failed: {}",
+            truncate_text(String::from_utf8_lossy(&package_out.stderr).trim(), 4000)
+        ));
+    }
+    Ok(())
+}
+
+fn collect_oracle_class_files(
+    dir: &Path,
+    base: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut entries = fs::read_dir(dir)
+        .map_err(|err| format!("{}: {err}", dir.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_oracle_class_files(&path, base, out)?;
+            continue;
+        }
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "class")
+        {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        if !(file_name.starts_with("Stage0Program")
+            || file_name.starts_with("EquivalenceHarness")
+            || file_name.starts_with("DiskRunner"))
+        {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(base)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        out.push(relative.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(())
+}
+
+fn resolve_java_tool(explicit: Option<&Path>, name: &str) -> PathBuf {
+    explicit
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| discover_java_tool(name))
+}
+
+fn discover_java_tool(name: &str) -> PathBuf {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(format!("/opt/homebrew/opt/openjdk/bin/{name}"))
+}
+
+fn truncate_text(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let truncated = value.chars().take(max_chars).collect::<String>();
+    format!("{truncated}...")
+}
+
+fn black_box_contract(contract: &str) -> String {
+    const CODEC_MARKER: &str =
+        "/** Typed boundary codec generated from the exact COBOL byte layout. */";
+    let mut out = contract
+        .find(CODEC_MARKER)
+        .map(|position| contract[..position].to_string())
+        .unwrap_or_else(|| contract.to_string());
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 struct BatchResult {
@@ -200,16 +435,17 @@ fn translate_batch_one(
         source_format: options.source_format,
         encoding: options.encoding,
         package: None,
+        black_box: options.black_box,
+        javac: options.javac,
+        jar: options.jar,
     };
     let layout = parse_layout(&expanded);
     let project = JavaProject::compile(&expanded, &structural, &layout, &translate_options);
     if let Err(err) = fs::create_dir_all(&out_dir) {
         return fail(format!("{}: {err}", out_dir.display()));
     }
-    for (name, contents) in project.files() {
-        if let Err(err) = fs::write(out_dir.join(name), contents) {
-            return fail(format!("{}: {err}", out_dir.join(name).display()));
-        }
+    if let Err(err) = write_project_output(&translate_options, &project) {
+        return fail(err);
     }
     BatchResult {
         file: relative,
@@ -973,6 +1209,7 @@ struct UnhandledStatement {
 struct JavaProject {
     files: Vec<(&'static str, String)>,
     unhandled: Vec<UnhandledStatement>,
+    layout_txt: String,
 }
 
 impl JavaProject {
@@ -985,11 +1222,11 @@ impl JavaProject {
         let translate_started = std::time::Instant::now();
         let (procedures, linkage_params) = compile_procedures(expanded, structural, layout);
         let mut gen = Gen::new(expanded, layout, procedures, linkage_params);
-        let stage0 = gen.emit_stage0();
+        let stage0 = format!("{}{}", package_line(options.package), gen.emit_stage0());
         let unhandled = gen.unhandled.clone();
         let contract = emit_contract_java(layout, &gen.linkage_params, options.package);
         let runtime = emit_runtime_java(options.package);
-        let candidate = emit_candidate_java(options.package);
+        let candidate = emit_candidate_java(options.package, options.black_box);
         let harness = emit_harness_java(
             layout,
             &gen.linkage_params,
@@ -1005,6 +1242,7 @@ impl JavaProject {
             &gen.branch_literals,
             translate_started.elapsed().as_micros(),
         );
+        let layout_txt = emit_layout_txt(expanded, structural, layout, &gen.linkage_params);
         let mut files: Vec<(&'static str, String)> = vec![
             ("CobolRuntime.java", runtime),
             ("ProgramContract.java", contract),
@@ -1022,7 +1260,11 @@ impl JavaProject {
                 }
             }
         }
-        Self { files, unhandled }
+        Self {
+            files,
+            unhandled,
+            layout_txt,
+        }
     }
 
     fn files(&self) -> impl Iterator<Item = (&'static str, &str)> {
@@ -5169,10 +5411,16 @@ fn emit_runtime_java(package: Option<&str>) -> String {
     format!("{}{}", package_line(package), COBOL_RUNTIME_JAVA)
 }
 
-fn emit_candidate_java(package: Option<&str>) -> String {
-    format!(
-        "{}{}",
-        package_line(package),
+fn emit_candidate_java(package: Option<&str>, black_box: bool) -> String {
+    let body = if black_box {
+        r#"public class CandidateProgram implements ProgramContract {
+  @Override
+  public void execute(ProgramContext ctx) {
+    throw new UnsupportedOperationException("CandidateProgram not yet implemented");
+  }
+}
+"#
+    } else {
         r#"/**
  * Candidate idiomatic implementation.
  *
@@ -5189,7 +5437,8 @@ public class CandidateProgram implements ProgramContract {
   }
 }
 "#
-    )
+    };
+    format!("{}{}", package_line(package), body)
 }
 
 const COBOL_RUNTIME_JAVA: &str = r#"import java.math.BigDecimal;
@@ -6923,6 +7172,171 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
     }
   }
 "#;
+
+fn emit_layout_txt(
+    expanded: &ExpandedSource,
+    structural: &crate::model::Program,
+    layout: &Layout,
+    linkage_params: &[LinkageParam],
+) -> String {
+    let linkage = if linkage_params.is_empty() {
+        "-".to_string()
+    } else {
+        linkage_params
+            .iter()
+            .map(|param| format!("{}:{}", layout_atom(&param.name), param.len))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let files = if layout.files.is_empty() {
+        "-".to_string()
+    } else {
+        layout
+            .files
+            .iter()
+            .map(|file| {
+                format!(
+                    "{}:{}:{}:{}",
+                    layout_atom(&file.select_name),
+                    file.record_len,
+                    file.status
+                        .as_deref()
+                        .map(layout_atom)
+                        .unwrap_or_else(|| "-".into()),
+                    layout_atom(&file.organization)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut call_targets = BTreeSet::new();
+    for procedure in &structural.procedures {
+        for call in &procedure.calls {
+            call_targets.insert(call.target.clone());
+        }
+    }
+    let calls = if call_targets.is_empty() {
+        "-".to_string()
+    } else {
+        call_targets
+            .iter()
+            .map(|target| layout_atom(target))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut cics_commands = BTreeSet::new();
+    scan_exec_commands(expanded, "CICS", &mut cics_commands);
+    let cics = if cics_commands.is_empty() {
+        "-".to_string()
+    } else {
+        cics_commands
+            .iter()
+            .map(|command| layout_atom(command))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let sql_count = count_exec_blocks(expanded, "SQL");
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "program={} linkage={} files={} calls={} cics={} sql={}",
+        layout_atom(&structural.program_id),
+        linkage,
+        files,
+        calls,
+        cics,
+        sql_count
+    );
+    for item in &layout.items {
+        if item.file == "<implicit-cics-db2>" {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "[{}] off={} len={} L{:02} {}",
+            item.section.as_str(),
+            item.byte_offset,
+            item.byte_length,
+            item.level,
+            item.name
+        );
+        if let Some(pic) = &item.pic {
+            if !pic.raw.is_empty() {
+                let _ = write!(out, " PIC {}", layout_atom(&pic.raw));
+            }
+        }
+        if item.pic.is_some() && (item.usage.is_some() || item.effective_usage != Usage::Display) {
+            let _ = write!(out, " USAGE {}", item.effective_usage.as_str());
+        }
+        if item.occurs > 1 {
+            let _ = write!(out, " OCCURS {} stride={}", item.occurs, item.stride);
+        }
+        if let Some(redefines) = &item.redefines {
+            let _ = write!(out, " REDEFINES {}", layout_atom(redefines));
+        }
+        for condition_index in &item.conditions {
+            let condition = &layout.conditions[*condition_index];
+            let values = condition
+                .values
+                .iter()
+                .map(compact_condition_value)
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = write!(out, " 88 {}={}", condition.name, values);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn layout_atom(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "-".into();
+    }
+    trimmed
+        .chars()
+        .map(|ch| if ch.is_whitespace() { '-' } else { ch })
+        .collect()
+}
+
+fn compact_condition_value(value: &ConditionValue) -> String {
+    let low = compact_literal(&value.low);
+    if let Some(high) = &value.high {
+        format!("{low}..{}", compact_literal(high))
+    } else {
+        low
+    }
+}
+
+fn compact_literal(value: &LiteralValue) -> String {
+    match value {
+        LiteralValue::Spaces => "SPACES".into(),
+        LiteralValue::Zeros => "ZERO".into(),
+        LiteralValue::HighValues => "HIGH-VALUES".into(),
+        LiteralValue::LowValues => "LOW-VALUES".into(),
+        LiteralValue::Quotes => "QUOTE".into(),
+        LiteralValue::String(text) => format!("'{}'", text.replace('\'', "''")),
+        LiteralValue::Number(number) => number.clone(),
+        LiteralValue::Hex(bytes) => {
+            let mut hex = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                let _ = write!(hex, "{byte:02x}");
+            }
+            format!("x'{hex}'")
+        }
+        LiteralValue::All(inner) => format!("ALL({})", compact_literal(inner)),
+    }
+}
+
+fn count_exec_blocks(expanded: &ExpandedSource, kind: &str) -> usize {
+    expanded
+        .tokens
+        .windows(2)
+        .filter(|pair| pair[0].text == "EXEC" && pair[1].text == kind)
+        .count()
+}
 
 fn emit_manifest(
     expanded: &ExpandedSource,

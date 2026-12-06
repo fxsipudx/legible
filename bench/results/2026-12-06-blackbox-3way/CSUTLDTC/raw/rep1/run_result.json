@@ -1,0 +1,37 @@
+{
+  "runner": "devin",
+  "requested_model": "swe-2-1-medium",
+  "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+  "exit_status": 0,
+  "elapsed_seconds": 415.8190178871155,
+  "metrics": {
+    "atif_schema_version": "ATIF-v1.7",
+    "atif_sha256": "f0d86065761981a6ab7f166a51624c95b67f629d21f94699c52f5a8c602734ae",
+    "input_tokens": 524780,
+    "output_tokens": 17902,
+    "cached_tokens": 471264,
+    "total_steps": 24,
+    "served_model_names": [
+      "SWE-2.1 Medium",
+      "swe-2-1-medium"
+    ],
+    "tool_calls": {
+      "exec": 14
+    },
+    "artifact_opened": false,
+    "legible_used": false,
+    "security_audit": {
+      "web_tool_calls": 0,
+      "network_command_calls": 0,
+      "denied_root_references": 0,
+      "parent_traversal_references": 0
+    },
+    "final_metrics": {
+      "total_prompt_tokens": 524780,
+      "total_completion_tokens": 17902,
+      "total_cached_tokens": 471264,
+      "total_steps": 24
+    }
+  },
+  "error": null
+}

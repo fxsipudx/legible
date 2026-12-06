@@ -1,0 +1,7 @@
+{
+  "program": "CBACT01C",
+  "condition": "raw",
+  "replicate": 1,
+  "prompt_sha256": "a336469930f460f08e040eae66e9ca14871738b6f33ac8c6875232e14ddf546e",
+  "source_sha256": "f8eb6e3a561ff96a1889a8f777a8998850a11dddae221da2c5018067d7b95551"
+}

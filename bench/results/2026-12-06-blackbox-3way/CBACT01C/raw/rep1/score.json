@@ -1,0 +1,9 @@
+{
+  "compiles": true,
+  "standalone_clean": true,
+  "passed_runs": 503,
+  "total_runs": 2000,
+  "pass_rate": 0.2515,
+  "exact_100pct": false,
+  "first_diff": "trace[8] stage=DISPLAY:ACCT-CURR-BAL           :-9967939881.46 candidate=DISPLAY:ACCT-CURR-BAL           :9IFG9!IX8=TO trace[9] stage=DISPLAY:ACCT-CREDIT-LIMIT       :-5713294570.70 candidate=DISPLAY:ACCT-CREDIT-LIMIT       :#%1SK9,UP W< trace[10] stage=DISPLAY:ACCT-CASH-CREDIT-LIMIT  :+5817845000.00 candidate=DISPLAY:ACCT-CASH-CREDIT-LIMIT  :E&A7HD-      trace[14] stage=DISPLAY:ACCT-CURR-CYC-CRED"
+}

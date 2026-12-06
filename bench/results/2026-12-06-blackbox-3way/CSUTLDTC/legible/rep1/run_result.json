@@ -1,0 +1,47 @@
+{
+  "runner": "devin",
+  "requested_model": "swe-2-1-medium",
+  "devin_version": "devin 3000.16.16 (37875ab7ce1e)",
+  "exit_status": 0,
+  "elapsed_seconds": 262.4761390686035,
+  "metrics": {
+    "atif_schema_version": "ATIF-v1.7",
+    "atif_sha256": "1d362b6be354ea94e84e90620b14695d6182ab2f294083ca4df8f566a74a7a60",
+    "input_tokens": 608819,
+    "output_tokens": 7462,
+    "cached_tokens": 486400,
+    "total_steps": 25,
+    "served_model_names": [
+      "SWE-2.1 Medium",
+      "swe-2-1-medium"
+    ],
+    "tool_calls": {
+      "exec": 8,
+      "read": 6,
+      "write": 1
+    },
+    "files_read": [
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/CandidateProgram.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/CobolRuntime.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/EquivalenceHarness.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/ProgramContract.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/Stage0Program.java",
+      "/private/var/folders/4r/0rsyzy2j365426jsnmxs4syh0000gn/T/legible-javabench-i7p1a4l2/workspace/src/CSUTLDTC.cbl"
+    ],
+    "artifact_opened": false,
+    "legible_used": true,
+    "security_audit": {
+      "web_tool_calls": 0,
+      "network_command_calls": 0,
+      "denied_root_references": 0,
+      "parent_traversal_references": 0
+    },
+    "final_metrics": {
+      "total_prompt_tokens": 608819,
+      "total_completion_tokens": 7462,
+      "total_cached_tokens": 486400,
+      "total_steps": 25
+    }
+  },
+  "error": null
+}
