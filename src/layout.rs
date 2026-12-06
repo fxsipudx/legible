@@ -1,5 +1,5 @@
 use crate::model::{ExpandedSource, Token, TokenKind};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,14 +308,9 @@ impl Layout {
 
     pub fn storage_key(&self, index: usize) -> String {
         let root = self.root_of(index);
-        let item = &self.items[root];
-        let mut root_name = canonical_name(&item.name);
-        if let Some(target) = &item.redefines {
-            if let Some(target_index) = self.resolve_lenient(target) {
-                let target_root = self.root_of(target_index);
-                root_name = canonical_name(&self.items[target_root].name);
-            }
-        }
+        let storage_root = self.storage_root(root);
+        let item = &self.items[storage_root];
+        let root_name = canonical_name(&item.name);
         let prefix = match item.section {
             SectionKind::WorkingStorage => "WS",
             SectionKind::LocalStorage => "LS",
@@ -325,10 +320,10 @@ impl Layout {
         };
         if item.section == SectionKind::File {
             if let Some(file) = &item.file_record {
-                return format!("FILE.{file}.{root_name}#{root}");
+                return format!("FILE.{file}.{root_name}#{storage_root}");
             }
         }
-        format!("{prefix}.{root_name}#{root}")
+        format!("{prefix}.{root_name}#{storage_root}")
     }
 
     pub fn root_of(&self, mut index: usize) -> usize {
@@ -338,8 +333,49 @@ impl Layout {
         index
     }
 
+    fn redefines_target_root(&self, root: usize) -> Option<usize> {
+        let target = self.items[root].redefines.as_ref()?;
+        let candidates = self.by_name.get(&canonical_name(target))?;
+        candidates
+            .iter()
+            .copied()
+            .map(|index| self.root_of(index))
+            .filter(|candidate| {
+                *candidate != root
+                    && self.items[*candidate].parent.is_none()
+                    && self.items[*candidate].section == self.items[root].section
+                    && self.items[*candidate].level == self.items[root].level
+            })
+            .filter(|candidate| *candidate < root)
+            .last()
+    }
+
+    pub fn storage_root(&self, root: usize) -> usize {
+        let mut current = root;
+        let mut seen = BTreeSet::new();
+        while seen.insert(current) {
+            let Some(target) = self.redefines_target_root(current) else {
+                break;
+            };
+            current = target;
+        }
+        current
+    }
+
     pub fn root_len(&self, root: usize) -> usize {
-        self.items[root].byte_length.max(1)
+        let storage_root = self.storage_root(root);
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.parent.is_none())
+            .filter(|(index, item)| {
+                item.section == self.items[storage_root].section
+                    && self.storage_root(*index) == storage_root
+            })
+            .map(|(_, item)| item.byte_length)
+            .max()
+            .unwrap_or_else(|| self.items[storage_root].byte_length)
+            .max(1)
     }
 
     pub fn lookup_index_name(&self, name: &str) -> bool {

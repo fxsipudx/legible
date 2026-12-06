@@ -426,7 +426,6 @@ impl<'a> StmtParser<'a> {
         let mut period = false;
         while self.pos < self.end {
             if self.at("END-EVALUATE") {
-                self.pos += 1;
                 break;
             }
             if !self.at("WHEN") {
@@ -466,13 +465,16 @@ impl<'a> StmtParser<'a> {
                 let mut joined = Vec::new();
                 for (index, part) in combined.into_iter().enumerate() {
                     if index > 0 {
-                        joined.extend(part.iter().map(|token| synthetic_token("OR", token)));
+                        let template = part
+                            .first()
+                            .copied()
+                            .or_else(|| joined.last().copied())
+                            .unwrap_or_else(|| blank_token("OR"));
+                        joined.push(synthetic_token("OR", &template));
                     }
                     // Conditions are kept as alternatives in a compact encoding understood by
                     // the condition generator: OR markers at top level.
-                    for token in part {
-                        joined.push(token);
-                    }
+                    joined.extend(part);
                 }
                 whens.push((joined, body));
             }
@@ -1370,6 +1372,7 @@ struct Gen<'a> {
     branch_literals: BTreeSet<String>,
     temp_counter: usize,
     current_procedure: String,
+    current_exit_section_pc: usize,
 }
 
 fn java_packed_expr(raw: &str) -> String {
@@ -1425,6 +1428,7 @@ impl<'a> Gen<'a> {
             branch_literals,
             temp_counter: 0,
             current_procedure: String::new(),
+            current_exit_section_pc: 0,
         }
     }
 
@@ -2144,39 +2148,110 @@ impl<'a> Gen<'a> {
             return "false".into();
         }
         let or_parts = split_top_level(tokens, "OR");
+        let mut inherited: Option<(Vec<Token>, bool, String, usize)> = None;
         if or_parts.len() > 1 {
-            let mut inherited: Option<(Vec<Token>, String, usize)> = None;
-            let mut rendered = Vec::new();
-            for part in or_parts {
-                let mut part_tokens = part.to_vec();
-                if find_relation(&part_tokens).is_none() && !part_tokens.is_empty() {
-                    if let Some((left, op, op_len)) = inherited.clone() {
-                        let mut expanded = left.clone();
-                        expanded.extend(relation_tokens(&op, op_len, part_tokens.first().copied()));
-                        expanded.extend(part_tokens);
-                        part_tokens = expanded;
-                    }
-                }
-                if let Some((left, op, op_len)) = relation_template(&part_tokens) {
-                    inherited = Some((left, op, op_len));
-                }
-                rendered.push(self.condition_and_expr(&part_tokens));
-            }
+            let rendered = or_parts
+                .iter()
+                .map(|part| self.condition_and_expr(part, &mut inherited))
+                .collect::<Vec<_>>();
             return format!("({})", rendered.join(" || "));
         }
-        self.condition_and_expr(tokens)
+        self.condition_and_expr(tokens, &mut inherited)
     }
 
-    fn condition_and_expr(&mut self, tokens: &[Token]) -> String {
+    fn condition_and_expr(
+        &mut self,
+        tokens: &[Token],
+        inherited: &mut Option<(Vec<Token>, bool, String, usize)>,
+    ) -> String {
         let and_parts = split_top_level(tokens, "AND");
         if and_parts.len() > 1 {
             let rendered = and_parts
                 .iter()
-                .map(|part| self.condition_not_expr(part))
+                .map(|part| {
+                    let expanded = self.expand_abbreviation(part, inherited);
+                    self.condition_not_expr(&expanded)
+                })
                 .collect::<Vec<_>>();
             return format!("({})", rendered.join(" && "));
         }
-        self.condition_not_expr(tokens)
+        let expanded = self.expand_abbreviation(tokens, inherited);
+        self.condition_not_expr(&expanded)
+    }
+
+    fn expand_abbreviation(
+        &mut self,
+        tokens: &[Token],
+        inherited: &mut Option<(Vec<Token>, bool, String, usize)>,
+    ) -> Vec<Token> {
+        let part = trim_tokens(tokens).to_vec();
+        if part.is_empty() {
+            return part;
+        }
+        let grouped = part.first().is_some_and(|token| token.text == "(")
+            || (part.len() >= 2 && part[0].text == "NOT" && part[1].text == "(");
+        if grouped {
+            return part;
+        }
+        if part.len() == 1
+            && part[0].kind == TokenKind::Word
+            && self.layout.resolve_condition(&part[0].text).is_some()
+        {
+            return part;
+        }
+        if part
+            .iter()
+            .any(|token| token.text == "NUMERIC" || token.text == "ALPHABETIC")
+        {
+            return part;
+        }
+        if let Some((op_index, op, op_len)) = find_relation(&part) {
+            let mut left_end = op_index;
+            while left_end > 0 && matches!(part[left_end - 1].text.as_str(), "NOT" | "IS") {
+                left_end -= 1;
+            }
+            let subject = trim_tokens(&part[..left_end]);
+            let negated = part[left_end..op_index]
+                .iter()
+                .filter(|token| token.text == "NOT")
+                .count()
+                % 2
+                == 1;
+            if !subject.is_empty() {
+                *inherited = Some((subject.to_vec(), negated, op, op_len));
+                return part;
+            }
+            if let Some((left, _, _, _)) = inherited.clone() {
+                let mut expanded = left.clone();
+                expanded.extend(part.iter().cloned());
+                *inherited = Some((left, negated, op, op_len));
+                return expanded;
+            }
+            return part;
+        }
+        if let Some((left, negated, op, op_len)) = inherited.clone() {
+            let mut rest = part.clone();
+            let mut flip = false;
+            while rest.first().is_some_and(|token| token.text == "NOT") {
+                flip = !flip;
+                rest.remove(0);
+            }
+            if rest.is_empty() {
+                return part;
+            }
+            let template = rest
+                .first()
+                .copied()
+                .unwrap_or_else(|| blank_token("DUMMY"));
+            let mut expanded = left.clone();
+            if negated != flip {
+                expanded.push(synthetic_token("NOT", &template));
+            }
+            expanded.extend(relation_tokens(&op, op_len, Some(template)));
+            expanded.extend(rest.iter().cloned());
+            return expanded;
+        }
+        part
     }
 
     fn condition_not_expr(&mut self, tokens: &[Token]) -> String {
@@ -2206,17 +2281,65 @@ impl<'a> Gen<'a> {
             .iter()
             .position(|token| token.text == "NUMERIC" || token.text == "ALPHABETIC")
         {
-            let subject = &tokens[..class_index.saturating_sub(1).max(1).min(tokens.len())];
             let class = tokens[class_index].text.as_str();
             let negated = tokens
                 .iter()
                 .take(class_index)
                 .any(|token| token.text == "NOT");
-            let value = self.string_expr(subject);
+            let mut subject_end = class_index;
+            while subject_end > 0 && matches!(tokens[subject_end - 1].text.as_str(), "IS" | "NOT") {
+                subject_end -= 1;
+            }
+            let subject = trim_tokens(&tokens[..subject_end]);
             let test = if class == "NUMERIC" {
-                format!("CobolRuntime.isNumeric({})", value)
+                if subject.len() == 1 && subject[0].kind == TokenKind::Word {
+                    let reference = DataRef {
+                        name: canonical_name(&subject[0].text),
+                        qualifiers: Vec::new(),
+                        subscripts: Vec::new(),
+                        refmod: None,
+                    };
+                    if let Some(access) = self.resolve_access(&reference) {
+                        let item = &self.layout.items[access.item];
+                        let (usage_kind, signed, sign_leading, sign_separate) =
+                            match item.effective_usage {
+                                Usage::Comp3 => (
+                                    1,
+                                    item.pic.as_ref().is_some_and(|pic| pic.signed),
+                                    false,
+                                    false,
+                                ),
+                                Usage::Binary | Usage::Comp5 | Usage::Pointer | Usage::Index => {
+                                    (2, false, false, false)
+                                }
+                                Usage::Display => {
+                                    item.pic.as_ref().map_or((0, false, false, false), |pic| {
+                                        if pic.category == PicCategory::Numeric {
+                                            (0, pic.signed, pic.sign_leading, pic.sign_separate)
+                                        } else {
+                                            (0, false, false, false)
+                                        }
+                                    })
+                                }
+                            };
+                        format!(
+                            "CobolRuntime.isNumericField({}, {}, {}, {}, {}, {}, {})",
+                            access.mem,
+                            access.offset,
+                            access.len,
+                            usage_kind,
+                            signed,
+                            sign_leading,
+                            sign_separate
+                        )
+                    } else {
+                        format!("CobolRuntime.isNumeric({})", self.string_expr(subject))
+                    }
+                } else {
+                    format!("CobolRuntime.isNumeric({})", self.string_expr(subject))
+                }
             } else {
-                format!("CobolRuntime.isAlphabetic({})", value)
+                format!("CobolRuntime.isAlphabetic({})", self.string_expr(subject))
             };
             return if negated {
                 format!("!({})", test)
@@ -2567,15 +2690,6 @@ fn sign_condition_parts(tokens: &[Token]) -> Option<(&[Token], &'static str, boo
     Some((trim_tokens(&tokens[..subject_end]), sign, negated))
 }
 
-fn relation_template(tokens: &[Token]) -> Option<(Vec<Token>, String, usize)> {
-    let (index, op, len) = find_relation(tokens)?;
-    let mut left_end = index;
-    while left_end > 0 && matches!(tokens[left_end - 1].text.as_str(), "NOT" | "IS") {
-        left_end -= 1;
-    }
-    Some((tokens[..left_end].to_vec(), op, len))
-}
-
 fn relation_tokens(op: &str, len: usize, template: Option<Token>) -> Vec<Token> {
     let template = template.unwrap_or_else(|| blank_token("DUMMY"));
     let mut out = Vec::new();
@@ -2741,6 +2855,7 @@ impl<'a> Gen<'a> {
         out.push_str("    byte[] mem(String key, int len) { return ctx.storage(key, len); }\n");
         out.push_str("    int indexValue(String name) { return indexes.getOrDefault(name, 1); }\n");
         out.push_str("    void setIndex(String name, int value) { indexes.put(name, Math.max(0, value)); }\n");
+        out.push_str("    boolean trueFlag() { return true; }\n");
         out.push_str("  }\n\n");
         out.push_str("  @Override\n  public void execute(ProgramContext ctx) {\n");
         out.push_str("    ExecState st = new ExecState(ctx);\n");
@@ -2875,6 +2990,8 @@ impl<'a> Gen<'a> {
     fn emit_procedure_method(&mut self, out: &mut String, index: usize) {
         let procedure = self.procedures[index].clone_header();
         let next = index + 1;
+        self.current_procedure = procedure.name.clone();
+        self.current_exit_section_pc = self.section_exit_pc(index);
         let _ = writeln!(
             out,
             "  private int p_{index}(ExecState st) {{ // {} {}:{}",
@@ -2886,6 +3003,17 @@ impl<'a> Gen<'a> {
         self.emit_statements(&stmts, out, 4, next);
         let _ = writeln!(out, "    return {next};");
         out.push_str("  }\n\n");
+    }
+
+    fn section_exit_pc(&self, index: usize) -> usize {
+        let mut end = index + 1;
+        for scan in index + 1..self.procedures.len() {
+            if self.procedures[scan].kind == crate::model::ProcKind::Section {
+                break;
+            }
+            end = scan + 1;
+        }
+        end.min(self.procedures.len())
     }
 
     fn emit_statements(&mut self, stmts: &[Stmt], out: &mut String, indent: usize, next_pc: usize) {
@@ -2902,7 +3030,7 @@ impl<'a> Gen<'a> {
 
     fn emit_stmt(&mut self, stmt: &Stmt, out: &mut String, indent: usize, next_pc: usize) {
         match stmt {
-            Stmt::Simple(tokens) => self.emit_simple(tokens, out, indent),
+            Stmt::Simple(tokens) => self.emit_simple(tokens, out, indent, next_pc),
             Stmt::If {
                 cond,
                 then_branch,
@@ -2961,7 +3089,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn emit_simple(&mut self, tokens: &[Token], out: &mut String, indent: usize) {
+    fn emit_simple(&mut self, tokens: &[Token], out: &mut String, indent: usize, next_pc: usize) {
         let Some(first) = tokens.first() else { return };
         let pad = " ".repeat(indent);
         match first.text.as_str() {
@@ -2995,7 +3123,12 @@ impl<'a> Gen<'a> {
                 } else if first.text == "EXIT"
                     && tokens.get(1).is_some_and(|token| token.text == "PARAGRAPH")
                 {
-                    let _ = writeln!(out, "{pad}return PROC_COUNT;");
+                    let _ = writeln!(out, "{pad}if (st.trueFlag()) return {next_pc};");
+                } else if first.text == "EXIT"
+                    && tokens.get(1).is_some_and(|token| token.text == "SECTION")
+                {
+                    let exit_pc = self.current_exit_section_pc;
+                    let _ = writeln!(out, "{pad}if (st.trueFlag()) return {exit_pc};");
                 } else {
                     let _ = writeln!(out, "{pad}// {}", first.text);
                 }
@@ -3048,7 +3181,7 @@ fn collect_init_statements(gen: &mut Gen<'_>, root: usize, out: &mut Vec<String>
         let redefined = inherited_redefine || gen.layout.items[index].redefines.is_some();
         let item = &gen.layout.items[index];
         if item.children.is_empty() {
-            if !redefined && item.level != 88 && item.level != 66 {
+            if (!redefined || item.value.is_some()) && item.level != 88 && item.level != 66 {
                 let reference = reference_for_item(gen.layout, index);
                 if let Some(access) = gen.resolve_access(&reference) {
                     let occurs = item.occurs.max(1);
@@ -3852,6 +3985,14 @@ impl<'a> Gen<'a> {
     fn evaluate_match(&mut self, subjects: &[Token], cond: &[Token]) -> String {
         if cond.first().is_some_and(|token| token.text == "ANY") {
             return "true".into();
+        }
+        let or_parts = split_top_level(cond, "OR");
+        if or_parts.len() > 1 {
+            let rendered = or_parts
+                .iter()
+                .map(|part| self.evaluate_match(subjects, part))
+                .collect::<Vec<_>>();
+            return format!("({})", rendered.join(" || "));
         }
         let subject_parts = split_top_level(subjects, "ALSO");
         let cond_parts = split_top_level(cond, "ALSO");
@@ -5213,6 +5354,9 @@ public final class CobolRuntime {
       } else if (signed && (b == '}' || (b >= 'J' && b <= 'R'))) {
         digit = b == '}' ? 0 : b - 'J' + 1;
         negative = true;
+      } else if (signed && b >= 'p' && b <= 'y') {
+        digit = b - 'p';
+        negative = true;
       } else {
         digit = Math.floorMod(b, 10);
       }
@@ -5246,10 +5390,7 @@ public final class CobolRuntime {
       int digit = text.charAt(i) - '0';
       byte encoded = (byte) ('0' + digit);
       boolean signPosition = signed && !signSeparate && (signLeading ? i == 0 : i == digits - 1);
-      if (signPosition) {
-        if (negative) encoded = (byte) (digit == 0 ? '}' : 'J' + digit - 1);
-        else encoded = (byte) (digit == 0 ? '{' : 'A' + digit - 1);
-      }
+      if (signPosition && negative) encoded = (byte) ('p' + digit);
       int pos = digitStart + i;
       if (memory != null && pos >= 0 && pos < memory.length) memory[pos] = encoded;
     }
@@ -5471,6 +5612,43 @@ public final class CobolRuntime {
       else if (!(i == 0 && (ch == '+' || ch == '-')) && ch != ' ' && ch != '.') return false;
     }
     return digit;
+  }
+
+  public static boolean isNumericField(byte[] mem, int off, int len, int usage, boolean signed, boolean signLeading, boolean signSeparate) {
+    if (usage == 2) return true;
+    if (usage == 1) {
+      for (int i = 0; i < len; i++) {
+        int b = mem[off + i] & 0xff;
+        int hi = (b >> 4) & 0x0f;
+        int lo = b & 0x0f;
+        if (hi > 9) return false;
+        if (i < len - 1) {
+          if (lo > 9) return false;
+        } else if (lo != 0x0f && lo != 0x0c && lo != 0x0d && lo != 0x0a && lo != 0x0e && lo != 0x0b) {
+          return false;
+        }
+      }
+      return true;
+    }
+    int signIndex = -1;
+    if (signed && signSeparate) signIndex = signLeading ? 0 : len - 1;
+    int zoneIndex = signed && !signSeparate ? (signLeading ? 0 : len - 1) : -1;
+    for (int i = 0; i < len; i++) {
+      int b = mem[off + i] & 0xff;
+      if (i == signIndex) {
+        if (b != '+' && b != '-') return false;
+        continue;
+      }
+      if (i == zoneIndex) {
+        if (b >= '0' && b <= '9') continue;
+        if (b >= 'A' && b <= 'I' || b == '{') continue;
+        if (b >= 'J' && b <= 'R' || b == '}') continue;
+        if (b >= 'p' && b <= 'y') continue;
+        return false;
+      }
+      if (b < '0' || b > '9') return false;
+    }
+    return true;
   }
 
   public static boolean isAlphabetic(String value) {
@@ -6272,6 +6450,8 @@ fn emit_harness_java(
     let mut patterns = Vec::new();
     let mut occurs = Vec::new();
     let mut strides = Vec::new();
+    let mut outer_occurs = Vec::new();
+    let mut outer_strides = Vec::new();
     for leaf in leaves {
         let item = &layout.items[leaf];
         let root = layout.root_of(leaf);
@@ -6307,6 +6487,20 @@ fn emit_harness_java(
         );
         occurs.push(item.occurs.max(1).to_string());
         strides.push(item.stride.max(item.element_byte_len.max(1)).to_string());
+        let mut outer_count = 1u32;
+        let mut outer_stride = 1usize;
+        let mut parent = item.parent;
+        while let Some(parent_index) = parent {
+            let parent_item = &layout.items[parent_index];
+            if parent_item.occurs > 1 {
+                outer_count = parent_item.occurs;
+                outer_stride = parent_item.stride.max(parent_item.element_byte_len.max(1));
+                break;
+            }
+            parent = parent_item.parent;
+        }
+        outer_occurs.push(outer_count.to_string());
+        outer_strides.push(outer_stride.to_string());
     }
     let dictionaries = branch_literals
         .iter()
@@ -6344,6 +6538,8 @@ fn emit_harness_java(
     let pattern_packed = java_packed_words(&patterns);
     let occurs_packed = java_packed_expr(&occurs.join(","));
     let stride_packed = java_packed_expr(&strides.join(","));
+    let outer_occurs_packed = java_packed_expr(&outer_occurs.join(","));
+    let outer_strides_packed = java_packed_expr(&outer_strides.join(","));
     let dict_packed = java_packed_words(&dict_values);
 
     let mut out = String::new();
@@ -6371,6 +6567,8 @@ public final class EquivalenceHarness {{
   private static final String[] F_PATTERN = words({});
   private static final int[] F_OCCURS = ints({});
   private static final int[] F_STRIDE = ints({});
+  private static final int[] F_OUTER_OCCURS = ints({});
+  private static final int[] F_OUTER_STRIDE = ints({});
   private static final String[] DICT = words({});
 
   private static String cat(String[] parts) {{
@@ -6504,9 +6702,14 @@ public final class EquivalenceHarness {{
   }}
 
   private static void writeAlphaField(byte[] buffer, int field, String text) {{
+    int outerOccurrences = Math.max(1, F_OUTER_OCCURS[field]);
     int occurrences = Math.max(1, F_OCCURS[field]);
-    for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
-      CobolRuntime.writeAlpha(buffer, fieldOffset(F_OFF, F_STRIDE, field, occurrence), F_LEN[field], text);
+    for (int outer = 0; outer < outerOccurrences; outer++) {{
+      int base = F_OFF[field] + outer * Math.max(1, F_OUTER_STRIDE[field]);
+      for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
+        int off = base + occurrence * Math.max(1, F_STRIDE[field]);
+        CobolRuntime.writeAlpha(buffer, off, F_LEN[field], text);
+      }}
     }}
   }}
 
@@ -6534,9 +6737,12 @@ public final class EquivalenceHarness {{
   }}
 
   private static void writeNumeric(byte[] buffer, int field, BigDecimal value) {{
+    int outerOccurrences = Math.max(1, F_OUTER_OCCURS[field]);
     int occurrences = Math.max(1, F_OCCURS[field]);
-    for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
-      int off = fieldOffset(F_OFF, F_STRIDE, field, occurrence);
+    for (int outer = 0; outer < outerOccurrences; outer++) {{
+      int base = F_OFF[field] + outer * Math.max(1, F_OUTER_STRIDE[field]);
+      for (int occurrence = 0; occurrence < occurrences; occurrence++) {{
+      int off = base + occurrence * Math.max(1, F_STRIDE[field]);
       switch (F_USAGE[field]) {{
         case 0:
           CobolRuntime.writeDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false, value, false);
@@ -6552,6 +6758,7 @@ public final class EquivalenceHarness {{
           break;
         default:
           CobolRuntime.writeAlpha(buffer, off, F_LEN[field], CobolRuntime.alphaOfNumeric(value));
+      }}
       }}
     }}
   }}
@@ -6633,6 +6840,8 @@ public final class EquivalenceHarness {{
         pattern_packed,
         occurs_packed,
         stride_packed,
+        outer_occurs_packed,
+        outer_strides_packed,
         dict_packed,
         linkage_init
     );

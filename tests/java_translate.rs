@@ -261,7 +261,7 @@ public class NastyDriver {
     let exact = compile_and_run_driver(&dir, &out_dir, "NastyDriver", driver);
     assert_eq!(
         exact.trim(),
-        "0002000c0000300c0000666c303030363647ffec0000666c2030303030303830303030",
+        "0002000c0000300c0000666c303030363637ffec0000666c2030303030303830303030",
         "exact COMP-3/display/binary/redefines bytes differed"
     );
 
@@ -1256,4 +1256,141 @@ fn stage0_matches_gnucobol_cobc_bit_for_bit_on_batch_transactions() {
             "DISPLAY stdout differed in case {name}"
         );
     }
+}
+
+const REGRESSION_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. REGR.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-TAB-VALUES.
+           05  FILLER PIC X(03) VALUE 'AAA'.
+           05  FILLER PIC X(03) VALUE 'BBB'.
+       01  WS-TAB REDEFINES WS-TAB-VALUES.
+           05  WS-TAB-ENTRY PIC X(03) OCCURS 2 TIMES.
+       LINKAGE SECTION.
+       01  LK-P.
+           05  LK-PREF      PIC X(01).
+           05  LK-ROUTING   PIC X(04).
+           05  LK-PRODUCT   PIC X(04).
+           05  LK-OUT-REDEF PIC X(03).
+           05  LK-OUT-EXIT  PIC X(01).
+           05  LK-OUT-NOT   PIC X(01).
+           05  LK-OUT-NUM   PIC X(01).
+           05  LK-OUT-EVAL  PIC X(02).
+           05  LK-OUT-ABBR  PIC X(01).
+       PROCEDURE DIVISION USING LK-P.
+       0000-MAIN.
+           MOVE WS-TAB-ENTRY(2) TO LK-OUT-REDEF
+           MOVE 'N' TO LK-OUT-EXIT LK-OUT-NOT LK-OUT-NUM LK-OUT-ABBR
+           MOVE SPACES TO LK-OUT-EVAL
+           PERFORM 1000-EXIT-TEST
+           PERFORM 2000-NOT-TEST
+           PERFORM 3000-NUM-TEST
+           PERFORM 4000-EVAL-TEST
+           PERFORM 5000-ABBR-TEST
+           GOBACK.
+       1000-EXIT-TEST.
+           IF LK-PREF = 'X'
+               MOVE 'Y' TO LK-OUT-EXIT
+               EXIT PARAGRAPH
+           END-IF
+           MOVE 'Z' TO LK-OUT-EXIT.
+       2000-NOT-TEST.
+           IF NOT (LK-PREF = 'F' OR LK-PREF = 'C')
+               MOVE 'Y' TO LK-OUT-NOT
+           END-IF.
+       3000-NUM-TEST.
+           IF LK-ROUTING IS NUMERIC
+               MOVE 'Y' TO LK-OUT-NUM
+           END-IF.
+       4000-EVAL-TEST.
+           EVALUATE TRUE
+               WHEN LK-PRODUCT = 'AAAA'
+                   MOVE 'AA' TO LK-OUT-EVAL
+               WHEN LK-PRODUCT = 'BBBB'
+                   EVALUATE TRUE
+                       WHEN LK-PREF = 'Q'
+                           MOVE 'BQ' TO LK-OUT-EVAL
+                       WHEN OTHER
+                           MOVE 'BO' TO LK-OUT-EVAL
+                   END-EVALUATE
+           END-EVALUATE
+           IF LK-OUT-EVAL = SPACES
+               MOVE 'ZZ' TO LK-OUT-EVAL
+           END-IF.
+       5000-ABBR-TEST.
+           IF LK-PRODUCT NOT = 'DDAP' AND 'DDPR'
+               MOVE 'Y' TO LK-OUT-ABBR
+           END-IF.
+"#;
+
+#[test]
+fn exit_paragraph_redefines_value_table_and_condition_abbreviations() {
+    let dir = temp_dir("regression");
+    let program = dir.join("REGR.CBL");
+    let out_dir = dir.join("out");
+    fs::write(&program, REGRESSION_COBOL).unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate REGR failed");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unhandled=0"));
+
+    // javac must compile the emitted sources cleanly: EXIT PARAGRAPH inside an
+    // IF used to emit a bare `return` followed by dead guard statements.
+    let classes = out_dir.join("classes");
+    fs::create_dir_all(&classes).unwrap();
+    let sources: Vec<PathBuf> = [
+        "Stage0Program.java",
+        "CobolRuntime.java",
+        "ProgramContract.java",
+    ]
+    .iter()
+    .map(|name| out_dir.join(name))
+    .collect();
+    let compile = run({
+        let mut command = Command::new(java_tool("javac"));
+        command.arg("-J-XX:-UsePerfData").arg("-d").arg(&classes);
+        for source in &sources {
+            command.arg(source);
+        }
+        command
+    });
+    assert_success(&compile, "Stage0Program javac failed");
+
+    let driver = r#"public class RegrDriver {
+  private static void run(String pref, String routing, String product) {
+    ProgramContext ctx = new ProgramContext();
+    byte[] p = new byte[18];
+    CobolRuntime.writeAlpha(p, 0, 18, "");
+    CobolRuntime.writeAlpha(p, 0, 1, pref);
+    CobolRuntime.writeAlpha(p, 1, 4, routing);
+    CobolRuntime.writeAlpha(p, 5, 4, product);
+    ctx.linkage.put("LK-P", p);
+    new Stage0Program().execute(ctx);
+    System.out.println(CobolRuntime.hex(p).substring(18));
+  }
+  public static void main(String[] args) {
+    run("X", "12 4", "CCCC");
+    run("F", "1234", "BBBB");
+    run("C", "12 4", "DDAP");
+  }
+}
+"#;
+    let exact = compile_and_run_driver(&dir, &out_dir, "RegrDriver", driver);
+    let lines: Vec<&str> = exact.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            // REDEFINES table 'BBB'; EXIT PARAGRAPH skipped the 'Z' write;
+            // NOT (pref F/C) true for 'X'; spaces fail IS NUMERIC;
+            // post-EVALUATE IF runs for unmatched product; NOT = abbreviation.
+            "42424259594e5a5a59",
+            // no exit -> 'Z'; pref 'F' fails the NOT test; digits numeric;
+            // nested EVALUATE OTHER branch 'BO'; 'BBBB' waives abbreviation.
+            "4242425a4e59424f59",
+            // pref 'C' fails the NOT test; 'DDAP' fails NOT = 'DDAP'.
+            "4242425a4e4e5a5a4e",
+        ],
+        "regression driver output differed"
+    );
 }
