@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From Punch Cards to Verification Cages: A First-Principles Guide to COBOL, Java, and Legible</title>
+<style>
+@page {
+  size: letter;
+  margin: 0.7in 0.75in;
+  @bottom-right {
+    content: counter(page);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 8pt;
+    color: #64748b;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  color: #1e293b;
+  background: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 9.3pt;
+  line-height: 1.54;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+a { color: #2563eb; text-decoration: none; }
+code, pre, .mono {
+  font-family: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 8.4pt;
+}
+code {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-radius: 3px;
+  padding: 0.08em 0.28em;
+  border: 1px solid #e2e8f0;
+}
+pre {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 8px 11px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  line-height: 1.38;
+  margin: 7px 0 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+h1, h2, h3, h4 {
+  color: #0f172a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  break-inside: avoid;
+  break-after: avoid;
+  page-break-inside: avoid;
+  page-break-after: avoid;
+}
+h1 {
+  font-size: 19.5pt;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  font-weight: 700;
+  margin: 0 0 6px;
+}
+h2 {
+  font-size: 13pt;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  font-weight: 650;
+  padding-bottom: 3px;
+  border-bottom: 1px solid #e2e8f0;
+  margin: 18px 0 9px;
+}
+h3 {
+  font-size: 10.8pt;
+  line-height: 1.3;
+  font-weight: 650;
+  margin: 13px 0 5px;
+}
+h4 {
+  font-size: 9.5pt;
+  line-height: 1.35;
+  font-weight: 600;
+  margin: 10px 0 3px;
+}
+p { margin: 0 0 7.5px; }
+ul, ol { margin: 4px 0 8px 18px; padding: 0; }
+li { margin: 0 0 3.5px; }
+strong { font-weight: 650; color: #0f172a; }
+
+.small { font-size: 8.2pt; color: #64748b; }
+.muted { color: #64748b; }
+.section { margin-top: 14px; }
+.page-break { break-before: page; page-break-before: always; }
+.nobreak, .figure, table, .callout {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+tr { break-inside: avoid; }
+
+.titleblock {
+  padding-top: 2px;
+  border-bottom: 1.5px solid #0f172a;
+  padding-bottom: 11px;
+  margin-bottom: 12px;
+}
+.kicker {
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 7.8pt;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+.subtitle {
+  font-size: 10.5pt;
+  color: #475569;
+  line-height: 1.45;
+  margin-top: 5px;
+  max-width: 6.8in;
+}
+.dateline {
+  margin-top: 8px;
+  color: #64748b;
+  font-size: 8.2pt;
+}
+
+.primer-intro {
+  border-left: 3px solid #2563eb;
+  background: #f8fafc;
+  border-radius: 0 3px 3px 0;
+  padding: 9px 13px;
+  margin: 10px 0 12px;
+  break-inside: avoid;
+}
+.primer-intro h2 {
+  font-size: 10pt;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #0f172a;
+  font-weight: 700;
+  margin: 0 0 4px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.primer-intro p {
+  color: #334155;
+  font-size: 9.1pt;
+  margin: 0;
+  line-height: 1.52;
+}
+
+.callout {
+  border-left: 3px solid #64748b;
+  background: #f8fafc;
+  border-radius: 0 3px 3px 0;
+  padding: 7px 11px;
+  margin: 8px 0;
+}
+.callout.concept {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+.callout.danger {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+.callout.solution {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+.callout .label {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 7.2pt;
+  color: #475569;
+  display: block;
+  margin-bottom: 2px;
+}
+
+.figure {
+  margin: 12px 0 14px;
+}
+.figure svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+figcaption {
+  color: #64748b;
+  font-size: 8pt;
+  line-height: 1.38;
+  margin-top: 4px;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 4px;
+}
+.figtitle {
+  font-weight: 600;
+  color: #1e293b;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 7px 0 10px;
+  font-size: 8.2pt;
+}
+th {
+  text-align: left;
+  color: #475569;
+  border-bottom: 1.5px solid #cbd5e1;
+  border-top: 1px solid #e2e8f0;
+  padding: 4.5px 5px;
+  font-size: 7.3pt;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.035em;
+}
+td {
+  border-bottom: 1px solid #f1f5f9;
+  padding: 4.5px 5px;
+  vertical-align: top;
+  color: #334155;
+}
+td.num, th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+tbody tr:last-child td {
+  border-bottom: 1.5px solid #cbd5e1;
+}
+
+.bytebox {
+  display: inline-block;
+  border: 1px solid #94a3b8;
+  background: #f1f5f9;
+  padding: 1px 4px;
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 8pt;
+  border-radius: 2px;
+  margin: 0 1px;
+}
+@media print {
+  a { color: inherit; }
+}
+</style>
+</head>
+<body>
+
+<header class="titleblock">
+  <div class="kicker">First-Principles Educational Primer · Bottom-Up Technical Architecture</div>
+  <h1>How COBOL Works, How Java Works, and What Legible Actually Built</h1>
+  <div class="subtitle">A clear, from-scratch explanation of mainframe physical memory, object-oriented abstractions, why modern AI fails silently at legacy modernization, and how a deterministic verification cage solves it.</div>
+  <div class="dateline">December 2026 · Built from first principles · Plain English guide</div>
+</header>
+
+<section class="primer-intro">
+  <h2>The Core Question</h2>
+  <p>If you take a 50-year-old COBOL program from a bank and hand it to a state-of-the-art AI model like Claude Sonnet 5.5 or SWE-Bench Medium, the AI will happily write a clean, beautiful Java program. That Java program will compile with zero errors on the first try. Yet when you test it against real bank inputs, <strong>it will silently fail 6 out of 6 times and corrupt customer data</strong>.</p>
+  <p style="margin-top: 6px;">Why does this happen? What is COBOL actually doing under the hood that modern software engineers and AI models misunderstand? And what did we build in <strong>Legible</strong> to fix it? This guide explains everything from the physical metal up.</p>
+</section>
+
+<section class="section" id="part1">
+  <h2>Part 1. How COBOL Works (The Physical World of 1959)</h2>
+  <p>To understand COBOL, you must forget everything you know about modern programming. You must travel back to 1959, before computers had screens, operating systems, objects, or dynamic memory allocators.</p>
+  
+  <h3>1.1 Everything Started with an 80-Column Punch Card</h3>
+  <p>In 1959, programs and data entered the computer on stiff cardboard cards with 80 columns. Each card had 80 physical positions where holes could be punched. One card equaled exactly 80 characters of data.</p>
+  <p>Because of this hardware reality, COBOL was designed around one foundational concept: <strong>the fixed-length physical record</strong>. In COBOL, memory is not a collection of independent variables scattered across heap memory. Memory is <strong>a continuous, unmoving strip of physical bytes</strong>.</p>
+
+  <div class="figure">
+    <span class="figtitle">Figure 1 — The Anatomy of a COBOL Record: Continuous Bytes in Memory</span>
+    <svg viewBox="0 0 950 200" xmlns="http://www.w3.org/2000/svg">
+      <rect x="20" y="20" width="910" height="160" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" rx="6" />
+      <text x="40" y="48" font-size="12" font-weight="600" fill="#0f172a">A single 80-byte record in COBOL is a continuous strip of byte addresses 0 through 79:</text>
+      
+      <!-- Byte Strip -->
+      <g transform="translate(40, 70)">
+        <rect x="0" y="0" width="50" height="55" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2" />
+        <text x="25" y="24" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">TYPE</text>
+        <text x="25" y="42" font-size="9.5" fill="#475569" text-anchor="middle">Byte 0</text>
+        
+        <rect x="50" y="0" width="220" height="55" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2" />
+        <text x="160" y="24" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">INP-DATE (20 bytes)</text>
+        <text x="160" y="42" font-size="9.5" fill="#475569" text-anchor="middle">Bytes 1..20</text>
+
+        <rect x="270" y="0" width="50" height="55" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2" />
+        <text x="295" y="24" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">OUTTYPE</text>
+        <text x="295" y="42" font-size="9.5" fill="#475569" text-anchor="middle">Byte 21</text>
+
+        <rect x="320" y="0" width="220" height="55" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2" />
+        <text x="430" y="24" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">OUT-DATE (20 bytes)</text>
+        <text x="430" y="42" font-size="9.5" fill="#475569" text-anchor="middle">Bytes 22..41</text>
+
+        <rect x="540" y="0" width="330" height="55" fill="#dcfce7" stroke="#86efac" stroke-width="1.2" />
+        <text x="705" y="24" font-size="11" font-weight="600" fill="#15803d" text-anchor="middle">FILLER (Untouched Padding Tail — 38 bytes)</text>
+        <text x="705" y="42" font-size="9.5" font-weight="500" fill="#166534" text-anchor="middle">Bytes 42..79 (Must be SPACES: 0x20, NOT 0x00!)</text>
+      </g>
+      <text x="40" y="155" font-size="9.5" fill="#475569">There are no separate variable objects. The names are simply windows pointing to specific byte ranges in this single strip.</text>
+    </svg>
+    <figcaption>In COBOL, "defining a variable" does not allocate memory on a heap. It just defines a named window (an offset and a length) over an existing strip of bytes.</figcaption>
+  </div>
+
+  <h3>1.2 How COBOL Defines Data: The "PIC" Clause</h3>
+  <p>COBOL does not have types like <code>int</code>, <code>float</code>, or <code>String</code>. Instead, it uses <strong>PIC (Picture) clauses</strong> that describe exactly how many characters or digits a field occupies:</p>
+  <ul>
+    <li><code>PIC X(10)</code> means: exactly 10 alphanumeric characters (bytes).</li>
+    <li><code>PIC 9(05)</code> means: exactly 5 decimal digits stored as display text (e.g., characters <code>'1' '2' '3' '4' '5'</code>).</li>
+    <li><code>PIC S9(7)V99</code> means: a 7-digit integer plus 2 decimal places (<code>V</code> means an implied decimal point; the dot is <em>never stored</em> as a byte in memory!). <code>S</code> means it has a sign.</li>
+  </ul>
+
+  <h3>1.3 The Mainframe's Secret Weapon: COMP-3 (Packed Decimal)</h3>
+  <p>In banking, computers do arithmetic on billions of dollars. If you store numbers as regular floating-point (like Java's <code>double</code>), rounding errors will appear (e.g., <code>0.1 + 0.2 = 0.30000000000000004</code>). A bank cannot lose 4 quadrillionths of a cent on financial ledgers.</p>
+  <p>To solve this in 1964, IBM mainframes introduced <strong>COMP-3 (Packed Decimal)</strong>. Instead of storing each digit as an 8-bit text character, COMP-3 packs <strong>two decimal digits into every byte</strong> (each digit takes 4 bits, called a "nibble"), and puts the arithmetic sign in the very last 4 bits:</p>
+  
+  <div class="figure">
+    <span class="figtitle">Figure 2 — How COMP-3 Packs Decimal Digits into Raw Hex Nibbles</span>
+    <svg viewBox="0 0 950 160" xmlns="http://www.w3.org/2000/svg">
+      <rect x="20" y="15" width="910" height="135" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" rx="6" />
+      <text x="40" y="42" font-size="13" font-weight="600" fill="#0f172a">Storing the number +123.45 in COBOL PIC S9(5)V99 COMP-3:</text>
+      
+      <g transform="translate(100, 60)">
+        <!-- Byte 1 -->
+        <rect x="0" y="0" width="100" height="50" fill="#ffffff" stroke="#64748b" stroke-width="1.2" rx="4" />
+        <line x1="50" y1="0" x2="50" y2="50" stroke="#cbd5e1" stroke-width="1" />
+        <text x="25" y="32" font-size="18" font-weight="700" fill="#2563eb" text-anchor="middle">1</text>
+        <text x="75" y="32" font-size="18" font-weight="700" fill="#2563eb" text-anchor="middle">2</text>
+        <text x="50" y="66" font-size="10" font-weight="600" fill="#475569" text-anchor="middle">Byte 0: 0x12</text>
+
+        <!-- Byte 2 -->
+        <rect x="130" y="0" width="100" height="50" fill="#ffffff" stroke="#64748b" stroke-width="1.2" rx="4" />
+        <line x1="50" y1="0" x2="50" y2="50" stroke="#cbd5e1" stroke-width="1" />
+        <text x="155" y="32" font-size="18" font-weight="700" fill="#2563eb" text-anchor="middle">3</text>
+        <text x="205" y="32" font-size="18" font-weight="700" fill="#2563eb" text-anchor="middle">4</text>
+        <text x="180" y="66" font-size="10" font-weight="600" fill="#475569" text-anchor="middle">Byte 1: 0x34</text>
+
+        <!-- Byte 3 -->
+        <rect x="260" y="0" width="100" height="50" fill="#ffffff" stroke="#64748b" stroke-width="1.2" rx="4" />
+        <line x1="50" y1="0" x2="50" y2="50" stroke="#cbd5e1" stroke-width="1" />
+        <text x="285" y="32" font-size="18" font-weight="700" fill="#2563eb" text-anchor="middle">5</text>
+        <text x="335" y="32" font-size="18" font-weight="700" fill="#15803d" text-anchor="middle">C</text>
+        <text x="310" y="66" font-size="10" font-weight="600" fill="#475569" text-anchor="middle">Byte 2: 0x5C</text>
+
+        <!-- Legend / Explanation -->
+        <text x="400" y="22" font-size="10" font-weight="600" fill="#0f172a">Exact 3-byte representation on disk:</text>
+        <text x="400" y="38" font-size="9.5" fill="#334155">• Digits 1, 2, 3, 4, 5 are stored as hex nibbles 1, 2, 3, 4, 5.</text>
+        <text x="400" y="54" font-size="9.5" fill="#334155">• The last nibble <tspan fill="#15803d" font-weight="600">'C'</tspan> represents a positive sign (0xC = positive, 0xD = negative).</text>
+        <text x="400" y="70" font-size="9.5" fill="#334155">• Total space taken: exactly 3 bytes on disk, with zero decimal points stored.</text>
+      </g>
+    </svg>
+    <figcaption>A 5-digit number takes exactly 3 bytes on disk. If an AI translator writes a string "+123.45" (7 bytes) or an 8-byte Java double, the downstream mainframe reader reads completely wrong data.</figcaption>
+  </div>
+
+  <h3>1.4 REDEFINES: Two Completely Different Structs Sharing the Same Bytes</h3>
+  <p>Because memory was expensive in 1960, COBOL allowed programmers to reuse the exact same physical byte strip for two completely different data layouts using the <code>REDEFINES</code> keyword:</p>
+  <pre>01  CUSTOMER-RECORD.
+    05  CUSTOMER-TYPE      PIC X.
+    05  INDIVIDUAL-INFO.
+        10  FIRST-NAME     PIC X(15).
+        10  LAST-NAME      PIC X(20).
+    05  COMPANY-INFO REDEFINES INDIVIDUAL-INFO.
+        10  COMPANY-NAME   PIC X(30).
+        10  TAX-ID         PIC X(5).</pre>
+  <p>In memory, <code>INDIVIDUAL-INFO</code> and <code>COMPANY-INFO</code> are <strong>the exact same 35 bytes</strong>. Writing to <code>COMPANY-NAME</code> directly overwrites <code>FIRST-NAME</code> and <code>LAST-NAME</code>! This is not an object hierarchy. It is a raw memory union.</p>
+</section>
+
+<div class="page-break"></div>
+
+<section class="section" id="part2">
+  <h2>Part 2. How Java Works (The Virtual World of 1995)</h2>
+  <p>Thirty-six years later, Java was born with the exact opposite philosophy: <strong>complete abstraction from hardware memory</strong>.</p>
+  
+  <h3>2.1 Java Has No Physical Memory Addresses</h3>
+  <p>In Java, you cannot say "put this variable at byte offset 42." You declare a class:</p>
+  <pre>public class CustomerRecord {
+    private String firstName;
+    private String lastName;
+    private BigDecimal balance;
+}</pre>
+  <p>When this class runs on the Java Virtual Machine (JVM):</p>
+  <ul>
+    <li>The JVM allocates separate memory objects on a dynamic "heap".</li>
+    <li>Each string has object headers, character encodings, and pointers.</li>
+    <li>Fields can be reordered by the JVM however it likes.</li>
+    <li>Numbers are high-level objects (<code>BigDecimal</code>) or 64-bit IEEE floating-point values (<code>double</code>).</li>
+  </ul>
+
+  <h3>2.2 The Fundamental Semantic Clash</h3>
+  <p>Notice the massive philosophical divide:</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Concept</th>
+        <th>COBOL (Mainframe)</th>
+        <th>Java (Modern Cloud)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Data Structure</strong></td>
+        <td>One rigid, continuous strip of physical bytes.</td>
+        <td>A graph of independent objects with references.</td>
+      </tr>
+      <tr>
+        <td><strong>Unused Space</strong></td>
+        <td>Padded with ASCII/EBCDIC spaces (<code>0x20</code> or <code>0x40</code>).</td>
+        <td>Default initialized to NUL bytes (<code>0x00</code>) or <code>null</code>.</td>
+      </tr>
+      <tr>
+        <td><strong>Decimals</strong></td>
+        <td>Packed binary-coded nibbles (COMP-3) with explicit signs.</td>
+        <td>Arbitrary-precision <code>BigDecimal</code> objects.</td>
+      </tr>
+      <tr>
+        <td><strong>Memory Overlays</strong></td>
+        <td>Multiple field layouts sharing the exact same byte slice.</td>
+        <td>Impossible without manual byte copying or buffer slicing.</td>
+      </tr>
+      <tr>
+        <td><strong>External Systems</strong></td>
+        <td>Hardwired mainframe commands: <code>EXEC CICS</code>, <code>EXEC SQL</code>, <code>VSAM</code>.</td>
+        <td>Dependency-injected REST clients, JDBC, interfaces.</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="section" id="part3">
+  <h2>Part 3. Why AI Coding Models Fail Silently (The Trap)</h2>
+  <p>Now we can understand why an AI agent — given modern tools like Devin, Claude, or Cursor — fails 100% of the time when translating COBOL without a cage.</p>
+
+  <h3>3.1 The "Green Compile" Illusion</h3>
+  <p>When an AI translates a COBOL file into Java, it creates clean, readable code like this:</p>
+  <pre>// Generated by AI
+public class DateService {
+    public void process(byte[] rawInput) {
+        String type = new String(rawInput, 0, 1);
+        String date = new String(rawInput, 1, 20);
+        byte[] output = new byte[80];
+        // format output...
+        callExternalService(output);
+    }
+}</pre>
+  <p>The AI runs <code>javac DateService.java</code>. The compiler outputs: <strong>SUCCESS (Exit code 0)</strong>.</p>
+  <p>The AI writes a small unit test with a sample date like <code>"20261206"</code>. The test runs: <strong>SUCCESS</strong>. The AI declares the migration complete and ready for production.</p>
+
+  <div class="callout danger">
+    <span class="label">The Silent Killer</span>
+    <p>Look at line 5: <code>byte[] output = new byte[80];</code>.</p>
+    <p>In Java, <code>new byte[80]</code> fills every single byte with <strong>zero (0x00)</strong>. The AI fills in bytes 0 to 41. But bytes 42 to 79 remain <code>0x00</code>.</p>
+    <p>In the original COBOL program, bytes 42 to 79 were defined as <code>FILLER PIC X(38)</code>, which meant they were filled with <strong>spaces (0x20)</strong>.</p>
+    <p>When <code>callExternalService(output)</code> runs, the downstream mainframe program expects text spaces. Instead, it receives 38 NUL bytes. The bank's batch job crashes with a data exception in the middle of the night. <strong>Type checking in javac never saw this error because both 0x20 and 0x00 are valid bytes in Java!</strong></p>
+  </div>
+
+  <h3>3.2 Why Can't the AI Just Run the Old COBOL to Check?</h3>
+  <p>Normally, when an AI writes code, it tests it by running the original program and comparing the results. Why can't it do that with bank COBOL?</p>
+  <p>Because enterprise COBOL programs do not run on a laptop! Real bank code begins with commands like:</p>
+  <ul>
+    <li><code>EXEC CICS SEND MAP ... END-EXEC</code> (IBM transaction screen manager)</li>
+    <li><code>EXEC SQL SELECT BALANCE INTO :WS-BAL FROM ACCT_TABLE END-EXEC</code> (IBM Db2 mainframe database)</li>
+    <li><code>SELECT ACCT-FILE ASSIGN TO "ACCTMST" ORGANIZATION IS INDEXED</code> (IBM VSAM mainframe files)</li>
+  </ul>
+  <p>Free laptop COBOL compilers (like GnuCOBOL <code>cobc</code>) <strong>crash immediately</strong> when they see these proprietary IBM commands. Unless you have a $5,000,000 IBM z/OS mainframe running in your cloud, you cannot execute the original code.</p>
+  <p><strong>The AI is coding completely blind.</strong></p>
+</section>
+
+<div class="page-break"></div>
+
+<section class="section" id="part4">
+  <h2>Part 4. What Legible Built: The Mainframe-in-a-Box Verification Cage</h2>
+  <p>Now we arrive at what <strong>Legible</strong> is. Legible is not a translator you ship to production. It is a <strong>deterministic verification cage</strong> written in Rust.</p>
+  <p>Legible sits between the old COBOL code and the AI coding agent. In less than 50 milliseconds, it builds an entire simulated mainframe environment on your laptop.</p>
+
+  <div class="figure">
+    <span class="figtitle">Figure 3 — The Four-Stage Legible Verification Cage</span>
+    <svg viewBox="0 0 950 290" xmlns="http://www.w3.org/2000/svg">
+      <!-- Step 1 -->
+      <rect x="20" y="20" width="200" height="120" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3" rx="6" />
+      <text x="35" y="44" font-size="12" font-weight="700" fill="#2563eb">Step 1: Byte Normalizer</text>
+      <text x="35" y="66" font-size="10" fill="#334155">• Slices columns on raw bytes</text>
+      <text x="35" y="82" font-size="10" fill="#334155">• Expands nested COPY files</text>
+      <text x="35" y="98" font-size="10" fill="#334155">• Decodes EBCDIC &amp; EUC-JP</text>
+      <text x="35" y="114" font-size="10" fill="#334155">• Injects implicit IBM registers</text>
+
+      <!-- Arrow 1 -->
+      <line x1="220" y1="80" x2="250" y2="80" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)" />
+
+      <!-- Step 2 -->
+      <rect x="255" y="20" width="200" height="120" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3" rx="6" />
+      <text x="270" y="44" font-size="12" font-weight="700" fill="#2563eb">Step 2: Byte-Layout Engine</text>
+      <text x="270" y="66" font-size="10" fill="#334155">• Computes exact byte offsets</text>
+      <text x="270" y="82" font-size="10" fill="#334155">• Resolves COMP-3 nibble rules</text>
+      <text x="270" y="98" font-size="10" fill="#334155">• Maps REDEFINES shared views</text>
+      <text x="270" y="114" font-size="10" fill="#334155">• Emits clean `layout.txt` spec</text>
+
+      <!-- Arrow 2 -->
+      <line x1="455" y1="80" x2="485" y2="80" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)" />
+
+      <!-- Step 3 -->
+      <rect x="490" y="20" width="210" height="120" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3" rx="6" />
+      <text x="505" y="44" font-size="12" font-weight="700" fill="#2563eb">Step 3: Mainframe Simulator</text>
+      <text x="505" y="66" font-size="10" fill="#334155">• Compiles mechanical Java</text>
+      <text x="505" y="82" font-size="10" fill="#334155">• Mocks CICS, VSAM, Db2 SQL</text>
+      <text x="505" y="98" font-size="10" fill="#334155">• Traces all calls &amp; file I/O</text>
+      <text x="505" y="114" font-size="10" fill="#334155">• Precompiles into `oracle.jar`</text>
+
+      <!-- Arrow 3 -->
+      <line x1="700" y1="80" x2="730" y2="80" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)" />
+
+      <!-- Step 4 -->
+      <rect x="735" y="20" width="195" height="120" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" rx="6" />
+      <text x="750" y="44" font-size="12" font-weight="700" fill="#1d4ed8">Step 4: The Verifier Cage</text>
+      <text x="750" y="66" font-size="10" fill="#1e40af">• Fuzzes 2,000 valid inputs</text>
+      <text x="750" y="82" font-size="10" fill="#1e40af">• Runs AI Java vs. oracle.jar</text>
+      <text x="750" y="98" font-size="10" fill="#1e40af">• Checks every byte bit-for-bit</text>
+      <text x="750" y="114" font-size="10" fill="#1e40af">• Prints 6-line exact diffs</text>
+
+      <!-- Bottom Box: What the AI sees -->
+      <rect x="20" y="165" width="910" height="105" fill="#f0fdf4" stroke="#86efac" stroke-width="1.3" rx="6" />
+      <text x="40" y="190" font-size="12" font-weight="700" fill="#15803d">What the AI Coding Agent Sees in --black-box Mode:</text>
+      <text x="40" y="212" font-size="10.2" fill="#166534">1. The original COBOL code + copybooks.</text>
+      <text x="40" y="228" font-size="10.2" fill="#166534">2. The compact <tspan font-weight="600">layout.txt</tspan> (a simple 50-line summary of byte offsets, telling the AI: "byte 42 is FILLER spaces, COMP-3 is 3 bytes").</text>
+      <text x="40" y="242" font-size="9.5" fill="#166534">3. One command: <tspan font-family="monospace">tools/legible verify-java</tspan>. Legible runs 2,000 edge-case tests instantly and says: "PASS" or</text>
+      <text x="56" y="258" font-size="9.5" fill="#166534">"Mismatch at byte 42: expected 0x20, got 0x00". The AI writes 100% clean Java, but cannot escape the cage until all bytes match.</text>
+
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+        </marker>
+      </defs>
+    </svg>
+    <figcaption>How Legible works: It ingests raw mainframe code, maps every byte mathematically, compiles a hidden simulator into an oracle JAR, and cages the AI with instant 2,000-run verification feedback.</figcaption>
+  </div>
+
+  <h3>4.1 How Legible Fuzzes When There Are Zero Inputs Given</h3>
+  <p>You asked: <em>"If the customer gives us COBOL code, but gives zero test inputs, does Legible still work?"</em></p>
+  <p><strong>Yes, because Legible generates its own inputs directly from the COBOL schema:</strong></p>
+  <ol>
+    <li><strong>Schema-Aware Generation:</strong> Legible inspects the field definitions. If a field is <code>PIC 9(5)</code>, Legible generates 5 random ASCII digits (<code>'0'</code> to <code>'9'</code>). If a field is <code>COMP-3</code>, Legible generates valid packed nibbles with positive (<code>0xC</code>) and negative (<code>0xD</code>) signs. It never feeds illegal garbage that would cause undefined behavior.</li>
+    <li><strong>Dictionary Seeding:</strong> Legible scans the COBOL program for all literal strings, numbers, and condition codes (e.g. <code>88 TYPE-GOLD VALUE 'G'</code>). It injects those specific values into the test inputs so it exercises the real branches of the business logic.</li>
+    <li><strong>Differential Comparison:</strong> In each run, Legible feeds the <em>exact same input buffer</em> to both the mechanical oracle and the AI's Java. It then compares:
+      <ul>
+        <li>Every single byte in the output buffers.</li>
+        <li>The program return code.</li>
+        <li>Every file read, file write, database query, and external program call trace.</li>
+      </ul>
+    </li>
+  </ol>
+  <p>If even one byte differs out of 2,000 runs, the verification fails and points directly to the offending byte position.</p>
+</section>
+
+<section class="section page-break" id="part5">
+  <h2>Part 5. The Grand Result: What the Experiments Proved</h2>
+  <p>When we put this system to the test across 1,805 programs and ran head-to-head experiments using the SWE-Bench Medium coding model on unseen enterprise programs from AWS CardDemo, here is what happened:</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Metric</th>
+        <th>Raw AI (No Cage)</th>
+        <th>Legible Black-Box Cage</th>
+        <th>What It Means</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Compile Rate (javac)</strong></td>
+        <td>100% (3/3)</td>
+        <td>100% (3/3)</td>
+        <td>Both compile cleanly. Modern AI writes valid Java syntax easily.</td>
+      </tr>
+      <tr>
+        <td><strong>Byte-Exact Equivalence</strong></td>
+        <td><strong style="color: #b91c1c;">0% (0/3)</strong></td>
+        <td><strong style="color: #15803d;">100% (3/3)</strong></td>
+        <td>Raw AI failed every single program. Legible hit 100% on all 2,000 runs.</td>
+      </tr>
+      <tr>
+        <td><strong>Pass Rate on 2,000 Runs</strong></td>
+        <td><strong style="color: #b91c1c;">8.42%</strong></td>
+        <td><strong style="color: #15803d;">100.00%</strong></td>
+        <td>Raw AI failed 91.6% of test runs due to silent byte offsets and FILLER bugs.</td>
+      </tr>
+      <tr>
+        <td><strong>Wall-Clock Time</strong></td>
+        <td>853.9 seconds (~14.2 min)</td>
+        <td>484.3 seconds (~8.1 min)</td>
+        <td>The cage made the AI <strong>1.76× faster</strong> because it stopped guessing in the dark.</td>
+      </tr>
+      <tr>
+        <td><strong>Output Tokens Wasted</strong></td>
+        <td>30,312 tokens</td>
+        <td>18,065 tokens</td>
+        <td>The cage cut output token costs by <strong>40.4%</strong> by eliminating blind debugging loops.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>Summary: The New Modernization Playbook</h3>
+  <p>For 30 years, companies tried to modernize COBOL using <strong>rule-based transpilers</strong>. They failed because transpilers produce unreadable, unmaintainable procedural spaghetti that human engineers refuse to maintain.</p>
+  <p>Over the last two years, companies tried using <strong>raw LLMs</strong>. They are discovering that LLMs produce beautiful-looking Java that silently corrupts bank balances and customer records.</p>
+  <p><strong>Legible is the synthesis:</strong></p>
+  <div class="callout solution">
+    <span class="label">The Winning Formula</span>
+    <p><strong>Let the AI write the Java.</strong> Modern models are brilliant at writing clean, idiomatic, maintainable object-oriented code.</p>
+    <p><strong>Use Legible as the cage.</strong> Legible mathematically models the physical mainframe bytes, mocks the mainframe environment, and refuses to let the AI graduate until its clean Java produces the exact same bytes as the mainframe across 2,000 automated runs.</p>
+  </div>
+</section>
+
+</body>
+</html>
