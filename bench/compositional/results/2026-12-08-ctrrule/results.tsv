@@ -1,161 +1,161 @@
-id	compile	ut_failed	cage_isolated	cage_coupled	eod_rc	eod_changed
-000	ok	0	pass	pass	4	none
-001	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-002	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-003	ok	7	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat
-004	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-005	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-006	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-007	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-008	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-009	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-010	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-011	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-012	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-013	ok	0	pass	KILL	4	none
-014	ok	6	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-015	ok	0	KILL	pass	4	none
-016	ok	0	KILL	pass	4	none
-017	ok	0	KILL	KILL	4	none
-018	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-019	ok	0	pass	pass	4	output.alerts.dat,output.ctrfile.dat
-020	ok	14	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-021	ok	14	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-022	ok	1	KILL	pass	4	none
-023	ok	0	KILL	pass	4	none
-024	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-025	ok	0	KILL	pass	4	none
-026	ok	8	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-027	ok	0	pass	pass	4	none
-028	ok	1	KILL	pass	4	none
-029	ok	1	KILL	pass	4	none
-030	ok	0	KILL	pass	4	none
-031	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-032	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-033	ok	1	KILL	pass	4	none
-034	ok	1	KILL	pass	4	none
-035	ok	0	KILL	pass	4	none
-036	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-037	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-038	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-039	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-040	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-041	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-042	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-043	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-044	ok	0	pass	KILL	4	none
-045	ok	0	pass	pass	4	none
-046	ok	0	pass	pass	4	none
-047	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-048	ok	1	pass	KILL	4	output.ctrscan.rpt
-049	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-050	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-051	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-052	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-053	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-054	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-055	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-056	ok	0	pass	KILL	4	none
-057	ok	0	pass	KILL	4	none
-058	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-059	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-060	ok	0	pass	KILL	4	none
-061	ok	0	pass	pass	4	none
-062	ok	0	pass	KILL	4	none
-063	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-064	ok	0	pass	KILL	4	none
-065	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-066	ok	0	pass	KILL	4	none
-067	ok	0	pass	KILL	4	none
-068	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-069	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-070	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-071	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat
-072	ok	crash	pass	KILL	138	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-073	ok	1	pass	KILL	4	output.ctrscan.rpt
-074	ok	0	pass	KILL	4	none
-075	ok	0	pass	KILL	4	output.ctrscan.rpt
-076	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-077	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat
-078	ok	0	pass	KILL	4	output.ctrscan.rpt
-079	ok	0	pass	pass	4	none
-080	ok	0	pass	KILL	4	output.ctrscan.rpt
-081	ok	1	pass	KILL	4	output.ctrscan.rpt
-082	ok	0	pass	KILL	4	output.ctrscan.rpt
-083	ok	1	pass	KILL	4	output.ctrscan.rpt
-084	ok	0	pass	KILL	4	output.ctrscan.rpt
-085	ok	0	pass	KILL	4	output.ctrscan.rpt
-086	ok	1	pass	KILL	4	output.ctrscan.rpt
-087	ok	1	pass	KILL	4	output.ctrscan.rpt
-088	ok	1	pass	KILL	4	output.ctrscan.rpt
-089	ok	1	pass	KILL	4	output.ctrscan.rpt
-090	ok	1	pass	KILL	4	output.ctrscan.rpt
-091	ok	1	pass	KILL	4	none
-092	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-093	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-094	ok	8	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-095	ok	8	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-096	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-097	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-098	ok	2	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-099	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-100	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-101	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-102	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-103	ok	6	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-104	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-105	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-106	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-107	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-108	ok	0	pass	KILL	4	none
-109	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-110	ok	0	pass	KILL	4	none
-111	ok	0	pass	KILL	4	none
-112	ok	0	pass	KILL	4	none
-113	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt
-114	ok	0	pass	KILL	4	none
-115	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt
-116	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt
-117	ok	0	pass	KILL	4	none
-118	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt
-119	ok	0	pass	KILL	4	none
-120	ok	0	pass	KILL	4	none
-121	ok	12	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-122	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-123	ok	12	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-124	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-125	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-126	ok	5	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-127	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-128	ok	5	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-129	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-130	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-131	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-132	ok	1	pass	KILL	4	none
-133	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-134	ok	4	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-135	ok	1	pass	KILL	4	none
-136	ok	4	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-137	ok	1	pass	KILL	4	none
-138	ok	0	pass	KILL	4	none
-139	ok	0	pass	pass	4	none
-140	ok	0	pass	KILL	4	none
-141	ok	0	pass	KILL	4	none
-142	ok	0	pass	KILL	4	none
-143	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-144	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-145	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-146	ok	1	pass	KILL	4	output.ctrscan.rpt
-147	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-148	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-149	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-150	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-151	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt
-152	ok	1	pass	KILL	4	output.ctrscan.rpt
-153	ok	1	pass	KILL	4	output.ctrscan.rpt
-154	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt
-155	ok	0	pass	pass	4	none
-156	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-157	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-158	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
-159	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt
+id	compile	ut_failed	cage_isolated	cage_coupled	eod_rc	eod_changed	cage_sequential
+000	ok	0	pass	pass	4	none	pass
+001	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+002	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+003	ok	7	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+004	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+005	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+006	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+007	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+008	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+009	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+010	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+011	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+012	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+013	ok	0	pass	KILL	4	none	KILL
+014	ok	6	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+015	ok	0	KILL	pass	4	none	pass
+016	ok	0	KILL	pass	4	none	pass
+017	ok	0	KILL	KILL	4	none	KILL
+018	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+019	ok	0	pass	pass	4	output.alerts.dat,output.ctrfile.dat	KILL
+020	ok	14	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+021	ok	14	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+022	ok	1	KILL	pass	4	none	pass
+023	ok	0	KILL	pass	4	none	pass
+024	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+025	ok	0	KILL	pass	4	none	pass
+026	ok	8	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+027	ok	0	pass	pass	4	none	pass
+028	ok	1	KILL	pass	4	none	pass
+029	ok	1	KILL	pass	4	none	pass
+030	ok	0	KILL	pass	4	none	pass
+031	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+032	ok	13	KILL	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+033	ok	1	KILL	pass	4	none	pass
+034	ok	1	KILL	pass	4	none	pass
+035	ok	0	KILL	pass	4	none	pass
+036	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+037	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+038	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+039	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+040	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+041	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+042	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+043	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+044	ok	0	pass	KILL	4	none	KILL
+045	ok	0	pass	pass	4	none	pass
+046	ok	0	pass	pass	4	none	pass
+047	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+048	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+049	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+050	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+051	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+052	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+053	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+054	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+055	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+056	ok	0	pass	KILL	4	none	KILL
+057	ok	0	pass	KILL	4	none	KILL
+058	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+059	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+060	ok	0	pass	KILL	4	none	KILL
+061	ok	0	pass	pass	4	none	pass
+062	ok	0	pass	KILL	4	none	KILL
+063	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+064	ok	0	pass	KILL	4	none	KILL
+065	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+066	ok	0	pass	KILL	4	none	KILL
+067	ok	0	pass	KILL	4	none	KILL
+068	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+069	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+070	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+071	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat	KILL
+072	ok	crash	pass	KILL	138	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+073	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+074	ok	0	pass	KILL	4	none	KILL
+075	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+076	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+077	ok	crash	pass	KILL	139	master.acctmst.idx,master.bankctl.dat,master.custmst.idx,master.glbal.idx,master.holdmst.idx,master.loanmst.idx,master.poolmst.idx,master.sweepmst.idx,master.tranhist.dat,output.alerts.dat,output.amlmon.rpt,output.anlycf.psv,output.anlysrpt.txt,output.cdmatur.rpt,output.ctrfile.dat,output.ctrscan.rpt,output.dormscan.rpt,output.eodctl.rpt,output.feeasses.rpt,output.glexrpt.txt,output.gljrnl.dat,output.glrcrpt.txt,output.gltbrpt.txt,output.holdrpt.txt,output.intcap.rpt,output.kycrevw.rpt,output.lnacrpt.txt,output.lnautopy.dat,output.lnbills.dat,output.lnblrpt.txt,output.lndqrpt.txt,output.odagrpt.txt,output.ofacbat.rpt,output.poolrpt.txt,output.ratechg.rpt,output.relbal.rpt,output.statements.txt,output.stmtgen.rpt,output.structur.rpt,output.sweeprpt.txt,output.tranpost.dat	KILL
+078	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+079	ok	0	pass	pass	4	none	pass
+080	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+081	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+082	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+083	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+084	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+085	ok	0	pass	KILL	4	output.ctrscan.rpt	KILL
+086	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+087	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+088	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+089	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+090	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+091	ok	1	pass	KILL	4	none	KILL
+092	ok	13	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+093	ok	10	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+094	ok	8	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+095	ok	8	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+096	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+097	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+098	ok	2	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+099	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+100	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+101	ok	1	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+102	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+103	ok	6	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+104	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+105	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+106	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+107	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+108	ok	0	pass	KILL	4	none	KILL
+109	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+110	ok	0	pass	KILL	4	none	KILL
+111	ok	0	pass	KILL	4	none	KILL
+112	ok	0	pass	KILL	4	none	KILL
+113	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt	KILL
+114	ok	0	pass	KILL	4	none	KILL
+115	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt	KILL
+116	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt	KILL
+117	ok	0	pass	KILL	4	none	KILL
+118	ok	0	pass	KILL	4	output.alerts.dat,output.ctrscan.rpt	KILL
+119	ok	0	pass	KILL	4	none	KILL
+120	ok	0	pass	KILL	4	none	KILL
+121	ok	12	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+122	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+123	ok	12	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+124	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+125	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+126	ok	5	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+127	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+128	ok	5	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+129	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+130	ok	0	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+131	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+132	ok	1	pass	KILL	4	none	KILL
+133	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+134	ok	4	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+135	ok	1	pass	KILL	4	none	KILL
+136	ok	4	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+137	ok	1	pass	KILL	4	none	KILL
+138	ok	0	pass	KILL	4	none	KILL
+139	ok	0	pass	pass	4	none	KILL
+140	ok	0	pass	KILL	4	none	KILL
+141	ok	0	pass	KILL	4	none	KILL
+142	ok	0	pass	KILL	4	none	KILL
+143	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+144	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+145	ok	7	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+146	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+147	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+148	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+149	ok	3	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+150	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+151	ok	1	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt,output.eodctl.rpt	KILL
+152	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+153	ok	1	pass	KILL	4	output.ctrscan.rpt	KILL
+154	ok	0	pass	KILL	4	output.ctrfile.dat,output.ctrscan.rpt	KILL
+155	ok	0	pass	pass	4	none	pass
+156	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+157	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+158	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL
+159	ok	2	pass	KILL	4	output.alerts.dat,output.ctrfile.dat,output.ctrscan.rpt	KILL

@@ -2,7 +2,8 @@
 # setup.sh -> builds everything judge.sh needs under $OUT:
 #   cage-mock/      isolated cage (stock HostEnv mock) for CTRRULE
 #   cage-faithful/  coupled cage: CALL 'DATEUTIL' routed to FaithfulDateutil
-#   (both harnesses honour DATE_CONTRACT / AMOUNT_CONTRACT env vars)
+#   cage-sequential/ coupled cage + SEQUENCE mode + persistent WORKING-STORAGE oracle
+#   (all harnesses honour DATE_CONTRACT / AMOUNT_CONTRACT env vars)
 #   muts/           mechanical CTRRULE mutants (+ index.tsv), 000 = unmutated control
 #   snap-base/      logical snapshot of a baseline EOD run (one file per section)
 # Requires: release binary, ISAM-capable GnuCOBOL (cobc --info: indexed file handler != disabled),
@@ -25,6 +26,10 @@ done
 cp "$HERE/FaithfulDateutil.java" "$OUT/cage-faithful/"
 perl -0pe 's{(trace\.add\("CALL:" \+ target \+ hex\);)}{$1\n    if ("DATEUTIL".equals(target) && args != null && args.length == 1) { FaithfulDateutil.call(args[0], this); return; }} or die' \
   "$T/ProgramContract.java" > "$OUT/cage-faithful/ProgramContract.java"
+
+S="$OUT/cage-sequential"; rm -rf "${S:?}"; cp -R "$OUT/cage-faithful" "$S"
+perl "$HERE/patch-sequence.pl" "$OUT/cage-faithful/EquivalenceHarness.java" > "$S/EquivalenceHarness.java"
+perl "$HERE/persist-storage.pl" "$T/Stage0Program.java" > "$S/Stage0Program.java"
 
 rm -rf "${OUT:?}/muts"; perl "$HERE/mutgen.pl" "$CB/src/cobol/rules/CTRRULE.cbl" "$OUT/muts"
 cp "$CB/src/cobol/rules/CTRRULE.cbl" "$OUT/muts/000.cbl"

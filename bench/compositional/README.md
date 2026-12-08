@@ -11,6 +11,7 @@ Every mechanical mutant of CTRRULE is judged four ways:
 | `ut_failed` | Failures in `UTCTRRUL`, the bank's own unit-test driver, under native GnuCOBOL with the real DATEUTIL |
 | `cage_isolated` | `legible verify-java`, 2,000 runs, stock HostEnv mock and stock fuzzer |
 | `cage_coupled` | Same, but `CALL 'DATEUTIL'` goes to `FaithfulDateutil` and inputs follow two upstream contracts: valid business dates (`DATE_CONTRACT`) and 1–4 cash items drawn from the bank's real input-day amounts (`AMOUNT_CONTRACT`) |
+| `cage_sequential` | Coupled cage plus `SEQUENCE=4`: each run makes 4 successive calls against one persistent `WORKING-STORAGE` (oracle and candidate both patched by `persist-storage.pl`) |
 | `eod_changed` | Full `scripts/run-eod.sh` with the mutant swapped in for CTRRULE, compared section by section with a baseline run |
 
 The Java candidate for each mutant is `legible translate` of the mutated COBOL, so the cage
@@ -25,6 +26,7 @@ judges exactly the behaviour cobc runs.
 - `snap.sh` — logical EOD snapshot: Berkeley DB masters dumped as sorted records; other outputs byte-exact with wall-clock times masked
 - `FaithfulDateutil.java` — hand-written DATEUTIL callee (VALD, ADDD, DIFF only), byte-identical to native cobc on 13 edge-case vectors
 - `patch-date-contract.pl`, `patch-amount-contract.pl` — add the env-gated input contracts to a generated `EquivalenceHarness.java`
+- `patch-sequence.pl`, `persist-storage.pl` — sequential mode and run-unit storage persistence for the sequential cage
 - `XCALL.cbl` — two sequential CALLs to CTRRULE in one run unit; shows cross-call WORKING-STORAGE state
 - `results/` — dated runs
 
@@ -46,4 +48,4 @@ About 4–6 s per mutant (one full EOD run each); roughly 12 minutes for 159 mut
 
 ## Results
 
-`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113. The one coupled-cage miss (`019`) is cross-call `WORKING-STORAGE` state. Write-up: `FINDINGS.md`, section "Compositional cage check".
+`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113 and the sequential cage 114. The coupled cage's one miss (`019`) is cross-call `WORKING-STORAGE` state, which the sequential cage catches. Write-up: `FINDINGS.md`, section "Compositional cage check".

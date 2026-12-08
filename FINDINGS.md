@@ -338,7 +338,26 @@ Other observations:
 
 Limits: one module and one input day; mechanical mutants rather than real agent rewrites; the coupled callee is hand-written and covers only the three `DATEUTIL` functions `CTRRULE` uses; the amount contract samples real values rather than reading the upstream `TRANPOST` dataset.
 
-Next: a sequential cage that runs ordered call sequences (taken from `CTRSCAN`'s per-customer loop) against one program instance without clearing storage, then check it kills `019` without new false alarms; then repeat the sweep on a second, structurally different module.
+### Sequential cage: closing the cross-call gap
+
+Two harness-level changes (`bench/compositional/persist-storage.pl`, `patch-sequence.pl`), applied identically to oracle and candidate: generated `execute()` initialises `WORKING-STORAGE` only when storage is empty (COBOL run-unit semantics), and `SEQUENCE=K` makes each fuzz run K successive calls against one persistent storage, with fresh linkage per call and a full comparison after every call. Same contracts and callee as the coupled cage; K = 4.
+
+| judge | EOD-changing mutants caught (of 114) |
+|---|---:|
+| coupled cage | 113 |
+| **sequential cage** | **114** |
+
+- It kills `019` at run 0, call 1: the first point where leaked state can show.
+- The unmutated control still passes, so persistent storage introduces no false alarm on correct code.
+- Exactly two verdicts differ from the coupled cage: `019` (the target) and `139`. `139` (`IF CTP-OVER-THRESHOLD = 'Y'` → `> 'Y'`) leaves the wrong decision text for exempt MSB customers over the threshold. That's a real behaviour change in a field no EOD output carries, found because four calls per run gives four times as many input combinations, not because of state.
+- No coupled-cage kill was lost.
+- Isolated + sequential together leave 6 survivors, none of which change EOD output. Three are equivalent in practice (`061`, `079`, `155`). Three are untested error paths: item count 101 accepted (`027`), and the RC 04 for an invalid debit/credit code (`045`, `046`), which no judge, unit test or EOD input exercises.
+
+A rerun of the full harness reproduced the first seven columns of every row byte-for-byte.
+
+What this does not yet show: sequences are four independent fuzz calls, not orderings taken from `CTRSCAN`'s per-customer loop, and the persistence fix lives in the bench, not in `src/java.rs`. A Stage-0 that models run-unit storage (honouring `IS INITIAL` and `CANCEL`) is the product change this points to.
+
+Next: repeat the sweep on a second, structurally different module, to see whether isolated + sequential still catches every EOD-changing mutant there.
 
 ## What pure determinism already covers
 
