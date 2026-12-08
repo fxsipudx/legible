@@ -305,6 +305,41 @@ What the ablation shows:
 2. **Noncached input dropped (`-8.4%` overall vs verbose `legible`, and `-27.3%` / `-20.9%` on the two larger batch programs `CBACT01C` and `CBEXPORT`), *but* cumulative cached input rose `+44.9%` (`1.41M` vs `977k`):** without `Stage0Program.java` as a literal cheat sheet for subtle COBOL edge cases (`INITIALIZE` FILLER retention, `OCCURS DEPENDING ON` buffer mutation, `COMP-3` formatting), `swe-2-1-medium` needed **`+12.3` extra `edit -> verify-java` debug turns** (`38.3` vs `26.0` steps), and `N` extra turns multiply cached history linearly even when per-turn context is smaller.
 3. **Practical rule for the two modes:** `--black-box` is the **clean-room / anti-contamination mode** (guarantees genuinely authored Java from COBOL source alone, prevents inheriting Stage-0 edge-case quirks on strong models like Sonnet 5.5, and cuts noncached prompt bytes on large files); default verbose mode is faster when Stage-0 is trusted (`0` unhandled statements) because reading mechanical edge-case code once beats discovering 4–5 edge cases one counterexample per turn.
 
+## Compositional cage check: does a single-file pass survive the real EOD pipeline? (exploratory, not preregistered)
+
+Question: if a Java candidate passes `verify-java` in isolation, does the program still behave correctly inside the system that calls it? Tested on `corpora/core-banking` with `CTRRULE` (CTR determination, called by batch step `08A CTRSCAN`) against the full 32-step EOD cycle through `GLRECON`. Harness and raw results: `bench/compositional/`, `bench/compositional/results/2026-12-08-ctrrule/`.
+
+Method: 159 mechanical mutants of `CTRRULE.cbl` (relational swaps, literal/constant +1, Y/N flips, statement deletion); all compiled under GnuCOBOL 3.2 (BDB). Each mutant's Java candidate is `legible translate` of the mutated COBOL. Four judges per mutant: the bank's own `UTCTRRUL` unit tests under cobc; the isolated cage (stock mock and fuzzer, 2,000 runs); a coupled cage (2,000 runs, `CALL 'DATEUTIL'` routed to a hand-written callee that is byte-identical to cobc on 13 edge-case vectors, plus two upstream input contracts: valid business dates, and 1–4 cash items drawn from the bank's real input-day amounts); and a full EOD run with the mutant swapped in, compared byte-exact over 61 logical output sections (BDB masters dumped as sorted records, wall-clock times masked). Two baseline EOD runs are identical; the unmutated control passes all four judges.
+
+Of 159 mutants, **114 change real EOD output** (CTR filing file `ctrfile.dat` in all 114; alerts, `ctrscan.rpt` and the EOD control report in most; 6 crash EOD and change 36 downstream sections including GL, loans and statements).
+
+| judge | EOD-changing mutants caught (of 114) |
+|---|---:|
+| isolated `verify-java` cage | **10** (8.8%) |
+| `UTCTRRUL` unit tests | 93 (81.6%) |
+| coupled cage (real callee + upstream contracts) | **113** (99.1%) |
+
+Why the isolated cage misses 91%:
+
+1. **The CALL mock never answers.** `CTRRULE` validates its business date through `CALL 'DATEUTIL'` before any business logic. `HostEnv.call` only perturbs bytes 0–7 of each argument; `DTU-RESULT-FLAG` is byte 40 and stays a space after `INITIALIZE`, so every fuzz run returns RC 12. A probe over 8,000 runs (default and `--valid-only`, 4 seeds) found **0** runs past `1000-INITIALISE`; a candidate with all four business paragraphs deleted passes 10,000/10,000 under `--standalone-candidate`.
+2. **The fuzzer's value domain is blind to the program.** `PIC 9(08)` "dates" are random digits (almost never valid YYYYMMDD); valid-random numerics are capped at 999,999 in the lowest digit (≤ $9,999.99 for `S9(13)V99`, below the $10,000 threshold under test); 82% of `PIC 9(03)` item counts fall outside 1–100.
+3. **Stage-0 is itself wrong on the callee.** Stage-0 Java for `DATEUTIL` returns invalid for every real date, including the seeded business date `20260930` (cobc returns valid). `src/java.rs` supports only `NUMVAL`, `NUMVAL-C`, `LENGTH`, `CURRENT-DATE`, `WHEN-COMPILED`, `UPPER-CASE`, `LOWER-CASE`, `TRIM`; any other intrinsic silently becomes `0` (numeric context) or its raw argument (string context), while `translate` reports `unhandled=0`. In core-banking this covers `TEST-DATE-YYYYMMDD`, `INTEGER-OF-DATE`, `DATE-OF-INTEGER`, `MOD` and 125 uses of `TEST-NUMVAL`; 377 of 546 programs call `DATEUTIL`. Coupling a callee is only as good as the callee's oracle.
+
+A hand-picked ladder (6 mutants) shows each coupling ingredient is necessary: correct callee alone 0/6; callee + valid dates 3/6; callee + dates + real amounts 6/6; real amounts with the stock mock 0/6.
+
+**The coupled cage's one miss is cross-call state.** Mutant `019` deletes `MOVE 0 TO WS-BRANCH-COUNT`. COBOL keeps `WORKING-STORAGE` between `CALL`s in a run unit, so one customer's branch count leaks into the next and later customers are filed with `CTR-MULTI-BRANCH-FLAG = Y`. It changes `ctrfile.dat` and `alerts.dat` on the bank's real input day, yet passes both cages and all 22 unit tests. The cage cannot see it by construction: `Stage0Program.execute` calls `ctx.storage.clear()` and every harness run uses a fresh context, so both oracle and candidate start each call from pristine storage. The same blind spot would accept an idiomatic Java rewrite that keeps (or forgets to reset) instance state across calls. `bench/compositional/XCALL.cbl` reproduces it with two sequential calls.
+
+Other observations:
+
+- The coupled cage is stricter than today's EOD: 27 mutants it kills leave EOD output unchanged (mostly paths this caller never exercises, for example `CTRSCAN` already `INITIALIZE`s the parameter block). That is conservative, not unsafe, but costs agent turns.
+- The coupled cage loses the error paths: 11 mutants in invalid-count / invalid-date handling are killed only by the isolated cage. Running both cages together misses only `019` plus 7 mutants that change no observable output.
+- The coupled cage caught 20 EOD-changing mutants that the bank's own unit tests let through.
+- An earlier version of this harness under-reported EOD changes: `alerts.dat` has no trailing newline and macOS `awk` drops binary lines, so section diffs silently came back empty. Snapshots are now one file per section compared with `diff -rq`. Results above are from the corrected run.
+
+Limits: one module and one input day; mechanical mutants rather than real agent rewrites; the coupled callee is hand-written and covers only the three `DATEUTIL` functions `CTRRULE` uses; the amount contract samples real values rather than reading the upstream `TRANPOST` dataset.
+
+Next: a sequential cage that runs ordered call sequences (taken from `CTRSCAN`'s per-customer loop) against one program instance without clearing storage, then check it kills `019` without new false alarms; then repeat the sweep on a second, structurally different module.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

@@ -1,0 +1,7 @@
+#!/bin/bash
+# run.sh -> setup, then judge the control and every mutant; prints results TSV to stdout.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; OUT="${OUT:-/tmp/legible-compositional}"; export OUT
+"$HERE/setup.sh" >&2
+printf "id\tcompile\tut_failed\tcage_isolated\tcage_coupled\teod_rc\teod_changed\n"
+for f in "$OUT"/muts/[0-9][0-9][0-9].cbl; do "$HERE/judge.sh" "$(basename "$f" .cbl)" 2>/dev/null; done

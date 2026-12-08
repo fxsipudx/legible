@@ -1,0 +1,49 @@
+# Compositional cage benchmark
+
+Does a single-file `verify-java` pass imply the program still behaves correctly inside the real
+system? This harness measures it on the core-banking end-of-day (EOD) pipeline, using CTRRULE
+(currency transaction report rules, called by batch program CTRSCAN) as the module under test.
+
+Every mechanical mutant of CTRRULE is judged four ways:
+
+| Judge | What it is |
+|---|---|
+| `ut_failed` | Failures in `UTCTRRUL`, the bank's own unit-test driver, under native GnuCOBOL with the real DATEUTIL |
+| `cage_isolated` | `legible verify-java`, 2,000 runs, stock HostEnv mock and stock fuzzer |
+| `cage_coupled` | Same, but `CALL 'DATEUTIL'` goes to `FaithfulDateutil` and inputs follow two upstream contracts: valid business dates (`DATE_CONTRACT`) and 1–4 cash items drawn from the bank's real input-day amounts (`AMOUNT_CONTRACT`) |
+| `eod_changed` | Full `scripts/run-eod.sh` with the mutant swapped in for CTRRULE, compared section by section with a baseline run |
+
+The Java candidate for each mutant is `legible translate` of the mutated COBOL, so the cage
+judges exactly the behaviour cobc runs.
+
+## Files
+
+- `setup.sh` — builds the bank, the two cage templates, the mutants and a baseline EOD snapshot (and checks the baseline is deterministic)
+- `judge.sh ID` — judges one mutant; prints one TSV row
+- `run.sh` — setup plus all mutants; TSV on stdout
+- `mutgen.pl` — mechanical mutants: relational-operator swaps, numeric literal +1, constant +1, Y/N flips, statement deletion (PROCEDURE DIVISION and VALUE constants only)
+- `snap.sh` — logical EOD snapshot: Berkeley DB masters dumped as sorted records; other outputs byte-exact with wall-clock times masked
+- `FaithfulDateutil.java` — hand-written DATEUTIL callee (VALD, ADDD, DIFF only), byte-identical to native cobc on 13 edge-case vectors
+- `patch-date-contract.pl`, `patch-amount-contract.pl` — add the env-gated input contracts to a generated `EquivalenceHarness.java`
+- `XCALL.cbl` — two sequential CALLs to CTRRULE in one run unit; shows cross-call WORKING-STORAGE state
+- `results/` — dated runs
+
+## Requirements
+
+- `cargo build --release`
+- GnuCOBOL 3.x **with indexed-file support**: `cobc --info` must not say `indexed file handler : disabled`. Homebrew's `gnucobol` (BDB) works. Without it, 280 of 470 programs fail to build.
+- A JDK (`JAVAC` / `JAVA` env vars to pick a specific one)
+- Berkeley DB `db_dump` (Homebrew `berkeley-db`, or set `DB_DUMP`)
+- On this macOS checkout, the toolchain environment from `AGENTS.md`
+
+## Run
+
+```sh
+OUT=/tmp/legible-compositional bench/compositional/run.sh > results.tsv
+```
+
+About 4–6 s per mutant (one full EOD run each); roughly 12 minutes for 159 mutants.
+
+## Results
+
+`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113. The one coupled-cage miss (`019`) is cross-call `WORKING-STORAGE` state. Write-up: `FINDINGS.md`, section "Compositional cage check".
