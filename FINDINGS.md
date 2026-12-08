@@ -357,7 +357,37 @@ A rerun of the full harness reproduced the first seven columns of every row byte
 
 What this does not yet show: sequences are four independent fuzz calls, not orderings taken from `CTRSCAN`'s per-customer loop, and the persistence fix lives in the bench, not in `src/java.rs`. A Stage-0 that models run-unit storage (honouring `IS INITIAL` and `CANCEL`) is the product change this points to.
 
-Next: repeat the sweep on a second, structurally different module, to see whether isolated + sequential still catches every EOD-changing mutant there.
+### Second module: GLDERIVE
+
+`GLDERIVE` maps transaction codes and account categories to GL accounts (a large `EVALUATE` table plus a `SEARCH` of the chart of accounts for override GLs). It has two EOD callers using different modes: `GLEXTR` (step 19A, transaction mode, consumes debit/credit GL, cost centres, suspense flag) and `GLRECON` (19C, category mode, consumes only the customer GL). It calls nothing, so the mock-callee factor is absent.
+
+The harness is now parameterised by module (`MODULE=GLDERIVE`, configs in `bench/compositional/modules/`). The upstream contract is generic rather than hand-picked: a tracing build of the module records the linkage input at its boundary during a real EOD run (170 calls, 135 distinct: 131 from `GLEXTR`, 39 from `GLRECON`), and the coupled cage rebuilds each run's input from one recorded block, taking each field from a different recorded block with 30% probability. The refactored harness reproduces the committed CTRRULE rows exactly on the five checked rows.
+
+109 mechanical mutants; **78 change EOD output** (GL journal 73, trial balance and `glbal` master 69, GLEXTR report 63, `GLRECON` report 42).
+
+| judge | EOD-changing mutants caught (of 78) |
+|---|---:|
+| isolated cage | **19** (24%) |
+| `UTGLDERI` unit tests | 53 (68%) |
+| coupled cage (recorded contract) | **78** (100%) |
+| sequential cage | **78** (100%) |
+
+- With no callee involved, the isolated cage still misses 76%: its inputs rarely line up a valid function code, a valid `D`/`C` and a real transaction code in the same run.
+- The coupled cage caught 25 EOD-changing mutants the unit tests missed.
+- Sequential and coupled verdicts are identical on all 109 (GLDERIVE keeps no meaningful state), so sequencing added no false alarms here.
+- Isolated-only kills (12, no EOD change today) are the error and suspense paths (invalid function, unknown category) and the override-GL path, none of which the recorded day exercises.
+
+**What both cages miss: valid inputs the recorded day never contained.** Isolated + sequential leave 12 survivors, all with no EOD change today, and 4 of them fail the unit tests:
+
+- 5 deleted table rows for codes absent from both the input data and the 170 recorded calls (`WFLT`, `WPEN`, `DRFD`, `DCOF`, `WESC`). Two are caught by the unit tests.
+- 5 mutants in the override-GL `SEARCH`. The override field is blank in all 170 recorded calls. Two are caught by the unit tests.
+- 2 that remove the "offset not mapped" marker for unrecognised codes, which would post unknown codes with a blank GL account instead of suspense.
+
+A recorded contract certifies equivalence on the behaviour the estate exercised on the recorded day, plus recombinations of it; field-wise recombination cannot invent a transaction code nobody used. Covering tomorrow's inputs needs the contract to draw from the domain of valid values (reference data such as the transaction-code catalogue and chart of accounts), not only from observed traffic.
+
+Across both modules (268 mutants, 192 changing EOD output): the isolated cage caught 29 (15%), the unit tests 146 (76%), the sequential cage 192 (100%).
+
+Next: a domain contract that samples field values from reference data (valid transaction codes, chart of accounts, product catalogue) alongside recorded traffic, and a check that it kills the 12 GLDERIVE survivors without new false alarms.
 
 ## What pure determinism already covers
 
