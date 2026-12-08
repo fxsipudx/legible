@@ -1796,3 +1796,124 @@ fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_byp
     let entries = fs::read_dir(&batch_out).unwrap().count();
     assert_eq!(entries, 2, "expected 2 distinct output directories");
 }
+
+fn run_unit_program(name: &str, initial: bool) -> String {
+    format!(
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. {name}{initial}.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-CALLS          PIC 9(3) VALUE 0.
+       01  WS-TABLE-VALUES   PIC X(3) VALUE 'ABC'.
+       01  WS-TABLE REDEFINES WS-TABLE-VALUES.
+           05  WS-ENTRY PIC X OCCURS 3 TIMES INDEXED BY WS-IDX.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-KEY    PIC X.
+           05  LK-COUNT  PIC 9(3).
+           05  LK-FOUND  PIC X.
+       PROCEDURE DIVISION USING LK-PARMS.
+       MAIN-PARA.
+           ADD 1 TO WS-CALLS
+           IF WS-CALLS = 1
+               SET WS-IDX TO 1
+           END-IF
+           MOVE WS-CALLS TO LK-COUNT
+           MOVE 'N' TO LK-FOUND
+           SEARCH WS-ENTRY
+               WHEN WS-ENTRY(WS-IDX) = LK-KEY
+                   MOVE 'Y' TO LK-FOUND
+           END-SEARCH
+           GOBACK.
+"#,
+        initial = if initial { " IS INITIAL" } else { "" }
+    )
+}
+
+/// WORKING-STORAGE and INDEXED BY values persist across CALLs within a run unit; a serial
+/// SEARCH continues from the current index and leaves it past the table when it fails;
+/// IS INITIAL programs start fresh on every CALL. Expected values are GnuCOBOL 3.2 output.
+#[test]
+fn run_unit_state_persists_across_calls_unless_is_initial() {
+    let dir = temp_dir("run-unit-state");
+    let driver = r#"public class RunUnitDriver {
+  public static void main(String[] args) {
+    ProgramContext ctx = new ProgramContext();
+    StringBuilder out = new StringBuilder();
+    for (char key : "BAC".toCharArray()) {
+      byte[] parms = ctx.arg(0, "LK-PARMS", 5);
+      parms[0] = (byte) key;
+      new Stage0Program().execute(ctx);
+      out.append(new String(parms, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+    }
+    System.out.print(out);
+  }
+}
+"#;
+    let mut sources = Vec::new();
+    for (name, initial, expected) in [
+        ("RUNUNIT", false, "B001Y\nA002N\nC003N\n"),
+        ("RUNINIT", true, "B001Y\nA001Y\nC001Y\n"),
+    ] {
+        let program = dir.join(format!("{name}.cbl"));
+        fs::write(&program, run_unit_program(name, initial)).unwrap();
+        sources.push(program.clone());
+        let out_dir = dir.join(name);
+        assert_success(&translate(&program, &out_dir), "translate failed");
+        // compiles the project into out_dir/classes; single-call fuzzing must still pass
+        assert_success(&verify_java(&out_dir, 50, false), "verify-java failed");
+        let test_dir = dir.join(format!("{name}-driver"));
+        fs::create_dir_all(&test_dir).unwrap();
+        let stage0 = compile_and_run_driver(&test_dir, &out_dir, "RunUnitDriver", driver);
+        assert_eq!(stage0, expected, "{name}: Stage-0 run-unit behaviour");
+    }
+
+    if let Some(cobc) = cobc_tool() {
+        let main = dir.join("DRV.cbl");
+        fs::write(
+            &main,
+            r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. DRV.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-PARMS.
+           05  WS-KEY    PIC X.
+           05  WS-COUNT  PIC 9(3).
+           05  WS-FOUND  PIC X.
+       01  WS-KEYS   PIC X(3) VALUE 'BAC'.
+       01  WS-I      PIC 9.
+       PROCEDURE DIVISION.
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 3
+               MOVE WS-KEYS(WS-I:1) TO WS-KEY
+               CALL 'RUNUNIT' USING WS-PARMS
+               DISPLAY WS-PARMS
+           END-PERFORM
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 3
+               MOVE WS-KEYS(WS-I:1) TO WS-KEY
+               CALL 'RUNINIT' USING WS-PARMS
+               DISPLAY WS-PARMS
+           END-PERFORM
+           STOP RUN.
+"#,
+        )
+        .unwrap();
+        let native = dir.join("drv-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command
+                .arg("-x")
+                .arg("-o")
+                .arg(&native)
+                .arg(&main)
+                .args(&sources);
+            command
+        });
+        assert_success(&compile, "cobc compile run-unit driver failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native run-unit driver failed");
+        assert_eq!(
+            String::from_utf8_lossy(&native_run.stdout),
+            "B001Y\nA002N\nC003N\nB001Y\nA001Y\nC001Y\n"
+        );
+    }
+}

@@ -48,7 +48,6 @@ fi
 
 S="$OUT/cage-sequential"; rm -rf "${S:?}"; cp -R "$OUT/cage-coupled" "$S"
 perl "$HERE/patch-sequence.pl" "$OUT/cage-coupled/EquivalenceHarness.java" > "$S/EquivalenceHarness.java"
-perl "$HERE/persist-storage.pl" "$T/Stage0Program.java" > "$S/Stage0Program.java"
 
 rm -rf "${OUT:?}/muts"; perl "$HERE/mutgen.pl" "$MODULE_SRC" "$OUT/muts"
 cp "$MODULE_SRC" "$OUT/muts/000.cbl"

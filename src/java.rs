@@ -1256,6 +1256,7 @@ impl JavaProject {
         let translate_started = std::time::Instant::now();
         let (procedures, linkage_params) = compile_procedures(expanded, structural, layout);
         let mut gen = Gen::new(expanded, layout, procedures, linkage_params);
+        gen.is_initial = structural.is_initial;
         let stage0 = format!("{}{}", package_line(options.package), gen.emit_stage0());
         let unhandled = gen.unhandled.clone();
         let contract = emit_contract_java(layout, &gen.linkage_params, options.package);
@@ -1646,6 +1647,8 @@ struct Gen<'a> {
     temp_counter: usize,
     current_procedure: String,
     current_exit_section_pc: usize,
+    /// `IS INITIAL` program: storage and index state are reset on every call.
+    is_initial: bool,
 }
 
 fn java_packed_expr(raw: &str) -> String {
@@ -1700,6 +1703,7 @@ impl<'a> Gen<'a> {
             unhandled: Vec::new(),
             branch_literals,
             temp_counter: 0,
+            is_initial: false,
             current_procedure: String::new(),
             current_exit_section_pc: 0,
         }
@@ -3164,9 +3168,12 @@ impl<'a> Gen<'a> {
         out.push_str("  private static final class ExecState {\n");
         out.push_str("    final ProgramContext ctx;\n    int steps;\n    int jumpPc = -1;\n    boolean stopped;\n");
         out.push_str("    final ArrayDeque<PerformFrame> performStack = new ArrayDeque<>();\n");
-        out.push_str("    final HashMap<String,Integer> indexes = new HashMap<>();\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
+        // INDEXED BY values live in the context so they persist across CALLs with WORKING-STORAGE.
+        out.push_str("    final java.util.Map<String,Integer> indexes;\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
         out.push_str("    final byte[] missing = new byte[256];\n");
-        out.push_str("    ExecState(ProgramContext ctx) { this.ctx = ctx; }\n");
+        out.push_str(
+            "    ExecState(ProgramContext ctx) { this.ctx = ctx; this.indexes = ctx.indexes; }\n",
+        );
         out.push_str("    byte[] mem(String key, int len) { return ctx.storage(key, len); }\n");
         out.push_str("    int indexValue(String name) { return indexes.getOrDefault(name, 1); }\n");
         out.push_str("    void setIndex(String name, int value) { indexes.put(name, Math.max(0, value)); }\n");
@@ -3174,8 +3181,14 @@ impl<'a> Gen<'a> {
         out.push_str("  }\n\n");
         out.push_str("  @Override\n  public void execute(ProgramContext ctx) {\n");
         out.push_str("    ExecState st = new ExecState(ctx);\n");
-        out.push_str("    ctx.storage.clear();\n");
-        out.push_str("    initStorage(st);\n");
+        // COBOL keeps WORKING-STORAGE (and index values) for the life of the run unit:
+        // initialise on the first CALL only, unless the program is IS INITIAL.
+        if self.is_initial {
+            out.push_str("    ctx.storage.clear();\n    ctx.indexes.clear();\n");
+            out.push_str("    initStorage(st);\n");
+        } else {
+            out.push_str("    if (ctx.storage.isEmpty()) initStorage(st);\n");
+        }
         out.push_str("    initHostRegisters(st);\n");
         out.push_str(
             "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n  }\n\n",
@@ -4719,11 +4732,8 @@ impl<'a> Gen<'a> {
         next_pc: usize,
     ) {
         let pad = " ".repeat(indent);
-        let table_start = if header.get(1).is_some_and(|token| token.text == "ALL") {
-            2
-        } else {
-            1
-        };
+        let search_all = header.get(1).is_some_and(|token| token.text == "ALL");
+        let table_start = if search_all { 2 } else { 1 };
         let mut cursor = RefCursor::new(&header[table_start.min(header.len())..]);
         let Some(reference) = parse_dataref(&mut cursor) else {
             self.emit_compile_unknown(header, out, indent);
@@ -4743,9 +4753,14 @@ impl<'a> Gen<'a> {
         let found = self.next_temp("searchFound");
         let pos = self.next_temp("searchPos");
         let _ = writeln!(out, "{pad}boolean {found} = false;");
+        // Serial SEARCH starts at the index's current value, not at 1; SEARCH ALL covers the table.
+        let start = index_name.as_ref().filter(|_| !search_all).map_or_else(
+            || "1".to_string(),
+            |name| format!("Math.max(1, st.indexValue({}))", java_string(name)),
+        );
         let _ = writeln!(
             out,
-            "{pad}for (int {pos} = 1; {pos} <= {occurs} && !{found} && !st.stopped; {pos}++) {{"
+            "{pad}for (int {pos} = {start}; {pos} <= {occurs} && !{found} && !st.stopped; {pos}++) {{"
         );
         if let Some(index_name) = &index_name {
             let _ = writeln!(
@@ -4769,6 +4784,16 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, "{pad}}}");
         let _ = writeln!(out, "{pad}if (!{found}) {{");
+        // An unsuccessful serial SEARCH leaves the index past the last occurrence.
+        if let Some(name) = index_name.as_ref().filter(|_| !search_all) {
+            let _ = writeln!(
+                out,
+                "{pad}  st.setIndex({}, Math.max(st.indexValue({}), {}));",
+                java_string(name),
+                java_string(name),
+                occurs + 1
+            );
+        }
         self.emit_statements(at_end, out, indent + 2, next_pc);
         let _ = writeln!(out, "{pad}}}");
     }
@@ -6254,7 +6279,10 @@ public interface ProgramContract {
 
 final class ProgramContext {
   public final Map<String, byte[]> linkage = new LinkedHashMap<>();
+  /** WORKING-STORAGE; reuse the context across calls to model one COBOL run unit. */
   public final Map<String, byte[]> storage = new LinkedHashMap<>();
+  /** INDEXED BY index values; persist across calls together with storage. */
+  public final Map<String, Integer> indexes = new LinkedHashMap<>();
   public int returnCode;
   public HostEnv env = new HostEnv(1L);
 

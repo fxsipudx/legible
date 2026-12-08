@@ -11,7 +11,7 @@ Every mechanical mutant of CTRRULE is judged four ways:
 | `ut_failed` | Failures in `UTCTRRUL`, the bank's own unit-test driver, under native GnuCOBOL with the real DATEUTIL |
 | `cage_isolated` | `legible verify-java`, 2,000 runs, stock HostEnv mock and stock fuzzer |
 | `cage_coupled` | Same, but `CALL 'DATEUTIL'` goes to `FaithfulDateutil` and inputs follow two upstream contracts: valid business dates (`DATE_CONTRACT`) and 1–4 cash items drawn from the bank's real input-day amounts (`AMOUNT_CONTRACT`) |
-| `cage_sequential` | Coupled cage plus `SEQUENCE=4`: each run makes 4 successive calls against one persistent `WORKING-STORAGE` (oracle and candidate both patched by `persist-storage.pl`) |
+| `cage_sequential` | Coupled cage plus `SEQUENCE=4`: each run makes 4 successive calls against one persistent `WORKING-STORAGE` (run-unit state comes from `legible translate` itself: storage and index values persist across calls unless the program is `IS INITIAL`) |
 | `eod_changed` | Full `scripts/run-eod.sh` with the mutant swapped in for CTRRULE, compared section by section with a baseline run |
 
 The Java candidate for each mutant is `legible translate` of the mutated COBOL, so the cage
@@ -28,7 +28,7 @@ The module under test is a parameter: `MODULE=CTRRULE` (default) or `MODULE=GLDE
 - `snap.sh` — logical EOD snapshot: Berkeley DB masters dumped as sorted records; other outputs byte-exact with wall-clock times masked
 - `FaithfulDateutil.java` — hand-written DATEUTIL callee (VALD, ADDD, DIFF only), byte-identical to native cobc on 13 edge-case vectors
 - `patch-date-contract.pl`, `patch-amount-contract.pl` — add the env-gated input contracts to a generated `EquivalenceHarness.java`
-- `patch-sequence.pl`, `persist-storage.pl` — sequential mode and run-unit storage persistence for the sequential cage (also persists `INDEXED BY` values and starts serial `SEARCH` from the current index)
+- `patch-sequence.pl` — sequential mode for the sequential cage (`SEQUENCE=K`); run-unit persistence of `WORKING-STORAGE`, `INDEXED BY` values and serial `SEARCH` position is native to `legible translate`. Result directories dated 2026-12-08 were produced before that fix, with an equivalent bench-side patch
 - `patch-recorded-contract.pl` — generic upstream contract: linkage inputs recorded at the module boundary during a real EOD run, recombined field-wise (`RECORDED_CONTRACT=1`)
 - `patch-domain-contract.pl` — domain contract: field groups redrawn from reference data, with an invalid class (`DOMAIN_CONTRACT=1`); a module's `domain_spec` writes the spec
 - `common.sh`, `modules/` — shared helpers and per-module configuration

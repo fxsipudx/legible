@@ -415,9 +415,21 @@ GLDERIVE, recorded + domain contract, 109 mutants:
 
 Across both modules (268 mutants, 192 changing EOD output): isolated cage 29 (15%), unit tests 146 (76%), sequential cage 192 (100%). With the domain contract on GLDERIVE, the sequential cage also rejects every GLDERIVE mutant that changes behaviour on inputs outside the recorded day.
 
-Two Stage-0 fidelity bugs found by this work are still unfixed in the translator: unsupported intrinsics silently become `0` or their argument, and run-unit state (`WORKING-STORAGE`, index values, serial `SEARCH` start) is reset on every call. The harness patches the second for its own cages only.
+### Run-unit state fixed in the translator
 
-Next: apply the domain contract to CTRRULE (dates and amounts are hand-picked there), and move the run-unit state fixes from `persist-storage.pl` into `src/java.rs` so every `legible translate` output models them.
+`legible translate` now models COBOL run-unit state, so every Stage-0 project gets it, not only the bench cages:
+
+- `execute()` initialises `WORKING-STORAGE` on the first call only; reusing a `ProgramContext` across calls models one run unit. Programs declared `PROGRAM-ID. X IS INITIAL` (parsed into `Program.is_initial`) still reinitialise on every call.
+- `INDEXED BY` values live in `ProgramContext.indexes` instead of per-call `ExecState`, so they persist with storage.
+- Serial `SEARCH` starts at the index's current value and, when it finds nothing, leaves the index past the last occurrence. `SEARCH ALL` is unchanged.
+
+Regression test `run_unit_state_persists_across_calls_unless_is_initial` (`tests/java_translate.rs`) drives three calls through a counter and a serial `SEARCH`, for a normal and an `IS INITIAL` program, and matches GnuCOBOL 3.2 byte-for-byte (`B001Y A002N C003N` and `B001Y A001Y C001Y`); against the previous translator it fails (`B001Y A001Y C001Y` for the normal program). All 39 tests pass. `verify-java` still passes on all 44 CardDemo programs (including the `IS INITIAL` programs `COACCT01` and `CODATE01`) and all 31 GenApp programs. The harness's single-call fuzz runs are unaffected because each run builds a fresh context.
+
+`bench/compositional/persist-storage.pl` is removed; the sequential cage now relies on the translator and only adds `SEQUENCE=K` (which carries storage and index values between calls). Re-judging representative rows with the native fix reproduced the committed results exactly (CTRRULE `000`, `003`, `019`, `022`, `131`, `139`; GLDERIVE domain run `000`, `052`, `063`, `064`, `097`).
+
+Still unfixed in the translator: unsupported intrinsics (`TEST-DATE-YYYYMMDD`, `INTEGER-OF-DATE`, `DATE-OF-INTEGER`, `MOD`, `TEST-NUMVAL` and others) silently become `0` or their argument while `translate` reports `unhandled=0`.
+
+Next: apply the domain contract to CTRRULE (dates and amounts are hand-picked there), and fix the intrinsics, or at minimum report them as unhandled.
 
 ## What pure determinism already covers
 

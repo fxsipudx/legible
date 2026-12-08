@@ -261,6 +261,8 @@ impl Diagnostic {
 pub struct Program {
     pub evidence_lines: Vec<EvidenceLine>,
     pub program_id: String,
+    /// `PROGRAM-ID. X IS INITIAL`: WORKING-STORAGE is reinitialised on every CALL.
+    pub is_initial: bool,
     pub path: PathBuf,
     pub source_format: SourceFormat,
     pub physical_lines: usize,
