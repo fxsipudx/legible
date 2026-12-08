@@ -387,7 +387,37 @@ A recorded contract certifies equivalence on the behaviour the estate exercised 
 
 Across both modules (268 mutants, 192 changing EOD output): the isolated cage caught 29 (15%), the unit tests 146 (76%), the sequential cage 192 (100%).
 
-Next: a domain contract that samples field values from reference data (valid transaction codes, chart of accounts, product catalogue) alongside recorded traffic, and a check that it kills the 12 GLDERIVE survivors without new false alarms.
+### Domain contract from reference data, and a second Stage-0 state bug
+
+`patch-domain-contract.pl` adds a contract on top of the recorded one: per run, each field group has a 30% chance of being redrawn from the estate's reference data, which is independent of the module under test. For GLDERIVE (`results/2026-12-08-glderive-domain/domain.txt`):
+
+- transaction code and debit/credit direction as one group, from the `TRANCODE.cpy` catalogue (38 codes)
+- product code and account category as one group, from `data/seed/products.psv`
+- ownership type from the `ACCTREC.cpy` 88-levels
+- override GL from the `GLCHART.cpy` chart of accounts, or blank
+
+Grouped fields move together, so upstream invariants hold. Each group also has an invalid class, drawn 15% of the time the group is replaced: an unknown code, a wrong direction, an unknown product, a GL not in the chart.
+
+Building it exposed a second Stage-0 state bug. Serial `SEARCH` codegen (`src/java.rs`, `for (int pos = 1; ...)`) always restarts at entry 1, while COBOL's serial `SEARCH` starts at the index's current value; and `INDEXED BY` values live in a per-call `ExecState` map, so they never persist between CALLs either. Mutant `063` deletes `SET GLC-IDX TO 1`: under cobc, a second override lookup in the same run unit starts mid-table and returns reason `SOVR` (`bench/compositional/XGLD.cbl`: overrides `2010` then `1010`), but Stage-0 reference and candidate both restart at 1 and agree. `persist-storage.pl` now also persists index values and starts serial `SEARCH` from the current index. 51 of 546 core-banking programs use `SEARCH`. CTRRULE results are unchanged by this patch (checked on `000`, `019`, `139`).
+
+GLDERIVE, recorded + domain contract, 109 mutants:
+
+| judge | EOD-changing mutants caught (of 78) | all mutants caught (of 109) |
+|---|---:|---:|
+| isolated cage | 19 | 31 |
+| unit tests | 53 | 66 |
+| coupled cage | 78 | 108 |
+| **sequential cage** | **78** | **109** |
+
+- Compared with the recorded-only run, 24 verdicts changed, all from pass to kill and none the other way. They are the 12 survivors, plus the 12 error, suspense and override-path mutants that only the isolated cage reached before (the invalid class now covers them). The coupled cage misses only `063`, which needs cross-call index state.
+- The control passes every judge. A cage compares a candidate with the reference translation, so it cannot reject a candidate that behaves identically; the 31 kills with no EOD change today are real behaviour differences on inputs the recorded day did not contain, not false alarms.
+- Non-cage columns (compile, unit tests, EOD) match the recorded-only run exactly.
+
+Across both modules (268 mutants, 192 changing EOD output): isolated cage 29 (15%), unit tests 146 (76%), sequential cage 192 (100%). With the domain contract on GLDERIVE, the sequential cage also rejects every GLDERIVE mutant that changes behaviour on inputs outside the recorded day.
+
+Two Stage-0 fidelity bugs found by this work are still unfixed in the translator: unsupported intrinsics silently become `0` or their argument, and run-unit state (`WORKING-STORAGE`, index values, serial `SEARCH` start) is reset on every call. The harness patches the second for its own cages only.
+
+Next: apply the domain contract to CTRRULE (dates and amounts are hand-picked there), and move the run-unit state fixes from `persist-storage.pl` into `src/java.rs` so every `legible translate` output models them.
 
 ## What pure determinism already covers
 

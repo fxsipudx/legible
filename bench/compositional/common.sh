@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ROOT="$(cd "$HERE/../.." &
 CB="$ROOT/corpora/core-banking"
 MODULE="${MODULE:-CTRRULE}"
 OUT="${OUT:-/tmp/legible-compositional/$MODULE}"
-CALLEE=""; RECORD_LEN=""
+CALLEE=""; RECORD_LEN=""; DOMAIN=""
 # shellcheck source=/dev/null
 . "$HERE/modules/$MODULE.conf"
 MODULE_SRC=""

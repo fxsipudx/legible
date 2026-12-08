@@ -27,6 +27,11 @@ if [ -n "$RECORD_LEN" ]; then
   echo "recorded $(wc -l < "$OUT/recorded.txt" | tr -d ' ') calls ($(sort -u "$OUT/recorded.txt" | wc -l | tr -d ' ') distinct) at the $MODULE boundary" >&2
 fi
 
+if [ -n "${DOMAIN:-}" ]; then
+  domain_spec > "$OUT/domain.txt"
+  echo "domain contract: $(grep -vc '^#' "$OUT/domain.txt") field groups from reference data" >&2
+fi
+
 T="$OUT/translate"; rm -rf "${T:?}"
 "$ROOT/target/release/legible" translate "$MODULE_SRC" --to java --out-dir "$T" \
   --copy-path "$CB/src/copybooks" --source-format fixed
