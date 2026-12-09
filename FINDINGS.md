@@ -461,7 +461,30 @@ All 42 tests pass; `verify-java` still passes on CardDemo 44/44 and GenApp 31/31
 
 `STRING` used only the sources ahead of the first `DELIMITED` phrase, ignored the delimiter, and overwrote the whole target with space padding. 130 STRING statements in core-banking and CardDemo have more than one phrase, so every one of them dropped text. Now every phrase is concatenated, each source is cut at the first occurrence of its delimiter (`SIZE` takes it whole), text is transferred from the pointer and stops at the end of the target, the rest of the target is left unchanged, and `WITH POINTER` is read and updated. `ON OVERFLOW` branches (none in the corpora) are reported as unhandled rather than dropped. A quoted `','` is now a literal in `STRING` and `DISPLAY` operand lists, not a separator. Test `string_statement_matches_cobc` covers multiple phrases, literal, identifier, figurative, multi-character and absent delimiters, an unfilled target, truncation, pointer continuation and an out-of-range pointer; it matches GnuCOBOL 3.2 and fails on the previous translator.
 
-Next: the domain contract for CTRRULE (its dates and amounts are hand-picked).
+### Third module with only automatic contracts: PAYLIMIT
+
+`PAYLIMIT` (payment limits and approvals, called by `PAYPROC` at EOD step 03) is structurally different again: packed-decimal amounts and limits, three serial `SEARCH` tables, segment and corporate branches, and a `CALL 'DATEUTIL'` (days between). Its cages use nothing hand-picked:
+
+- Boundary recording is now hex (`FUNCTION HEX-OF` of the linkage prefix), so recorded contracts work for COMP-3 and binary fields. It recorded 13 real calls. Re-recording GLDERIVE in hex decodes to exactly the committed text recording, and re-judged GLDERIVE rows are unchanged.
+- The domain comes from reference data: pay types from the `PLMPARM` 88-levels, segments from `customers.psv`, account open dates from `accounts.psv`, the seeded business date, and beneficiary countries from `payments.psv`, each with an invalid class.
+- `CALL 'DATEUTIL'` is coupled through Legible's own Stage-0 translation of `DATEUTIL` (`CALLEE_MODE=translated`, one persistent callee context per run), which the intrinsic fixes made correct. No hand-written stand-in.
+
+145 mutants; **42 change EOD output** (the payment master and report in all 42; postings, statements and structuring reports in most).
+
+| judge | EOD-changing mutants caught (of 42) | all mutants caught (of 145) |
+|---|---:|---:|
+| isolated cage | 39 | 100 |
+| `UTPAYLIM` unit tests | 42 | 85 |
+| coupled cage | 40 | 122 |
+| **sequential cage** | **42** | **127** |
+
+- The isolated cage does much better here than on CTRRULE (9%) and GLDERIVE (24%). PAYLIMIT has no early gate that random input fails (only amount > 0 and a valid pay type), which is consistent with the diagnosis that the isolated cage's weakness comes from gates and input realism, not from any one module.
+- The coupled cage's two misses are `027` and `040`, which delete `SET LIM-IDX TO 1` and `SET SEG-IDX TO 1`. Both change payments, the GL and every master file at EOD. The sequential cage catches them using only the translator's native run-unit state (`INDEXED BY` persistence and serial `SEARCH` start), with no bench patch.
+- The 11 mutants that survive both isolated and sequential cages change no EOD output and pass the unit tests. 9 are exact-boundary changes (`>` to `>=` on a limit comparison, a threshold constant moved by 0.01, the 30-day new-account window moved to 31); the other 2 delete an assignment whose effect no judge observes. Neither recorded traffic nor reference values produce an amount exactly equal to a limit. The next contract to add is boundary values derived from the program's own constants and the limits it computes.
+
+Across three modules (413 mutants, 234 changing EOD output): isolated cage 68 (29%), unit tests 188 (80%), sequential cage 234 (100%).
+
+Next: a boundary contract (amounts at and around each limit and threshold), then replace CTRRULE's hand-picked dates and amounts with the generic recorded and domain contracts.
 
 ## What pure determinism already covers
 

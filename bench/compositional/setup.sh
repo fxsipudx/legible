@@ -16,9 +16,9 @@ mkdir -p "$OUT"
 
 if [ -n "$RECORD_LEN" ]; then
   # Record the module's real inputs: a tracing build DISPLAYs the first RECORD_LEN linkage bytes
-  # on entry; EOD step logs capture them.
+  # in hex (FUNCTION HEX-OF, so COMP-3 and binary fields survive) on entry; EOD step logs capture them.
   R="$OUT/record"; rm -rf "${R:?}"; mkdir -p "$R"
-  perl -pe 'if ($p && !$d && /^       [0-9A-Z-]+\.\s*$/) { $_ .= "           DISPLAY \x27LGREC:\x27 '"$LINKAGE"'(1:'"$RECORD_LEN"') \x27|\x27\n"; $d = 1 } $p = 1 if /PROCEDURE DIVISION/' \
+  perl -pe 'if ($p && !$d && /^       [0-9A-Z-]+\.\s*$/) { $_ .= "           DISPLAY \x27LGREC:\x27\n               FUNCTION HEX-OF('"$LINKAGE"'(1:'"$RECORD_LEN"')) \x27|\x27\n"; $d = 1 } $p = 1 if /PROCEDURE DIVISION/' \
     "$MODULE_SRC" > "$R/$MODULE.cbl"
   cobc -m -fixed -I "$CB/src/copybooks" -o "$R/$MODULE.$MODULE_EXT" "$R/$MODULE.cbl" 2>/dev/null
   make_lib "$R/lib" "$R/$MODULE.$MODULE_EXT"
@@ -40,10 +40,24 @@ for c in mock coupled; do
   cp "$T"/*.java "$T/manifest.json" "$d"/
   harness_patch "$T/EquivalenceHarness.java" > "$d/EquivalenceHarness.java"
 done
-if [ "$CALLEE" = DATEUTIL ]; then
+if [ "$CALLEE" = DATEUTIL ] && [ "${CALLEE_MODE:-faithful}" = faithful ]; then
+  # hand-written callee contract (VALD, ADDD, DIFF), verified against cobc
   cp "$HERE/FaithfulDateutil.java" "$OUT/cage-coupled/"
   perl -0pe 's{(trace\.add\("CALL:" \+ target \+ hex\);)}{$1\n    if ("DATEUTIL".equals(target) && args != null && args.length == 1) { FaithfulDateutil.call(args[0], this); return; }} or die' \
     "$T/ProgramContract.java" > "$OUT/cage-coupled/ProgramContract.java"
+elif [ -n "$CALLEE" ] && [ "${CALLEE_MODE:-faithful}" = translated ]; then
+  # callee coupled through Legible's own Stage-0 translation of it; one persistent context
+  # per callee, so its WORKING-STORAGE lives for the run unit like a dynamically CALLed module
+  C="$OUT/callee"; rm -rf "${C:?}"
+  "$ROOT/target/release/legible" translate "$CB/src/cobol/$CALLEE_SRC" --to java --out-dir "$C" \
+    --copy-path "$CB/src/copybooks" --source-format fixed >&2
+  cls="Callee${CALLEE//-/_}"
+  sed "s/public class Stage0Program/public class $cls/" "$C/Stage0Program.java" > "$OUT/cage-coupled/$cls.java"
+  CALLEE="$CALLEE" CALLEE_LINKAGE="$CALLEE_LINKAGE" CLS="$cls" perl -0pe '
+    my ($n, $l, $c) = @ENV{qw(CALLEE CALLEE_LINKAGE CLS)};
+    s{(trace\.add\("CALL:" \+ target \+ hex\);)}{$1\n    if ("$n".equals(target) && args != null && args.length == 1) {\n      if (calleeCtx == null) calleeCtx = new ProgramContext();\n      calleeCtx.linkage.clear();\n      calleeCtx.linkage.put("$l", args[0]);\n      calleeCtx.env = this;\n      new $c().execute(calleeCtx);\n      return;\n    }} or die "route";
+    s{(class HostEnv \{\n)}{$1  private ProgramContext calleeCtx;\n} or die "field";
+  ' "$T/ProgramContract.java" > "$OUT/cage-coupled/ProgramContract.java"
 fi
 
 S="$OUT/cage-sequential"; rm -rf "${S:?}"; cp -R "$OUT/cage-coupled" "$S"

@@ -17,7 +17,7 @@ Every mechanical mutant of CTRRULE is judged four ways:
 The Java candidate for each mutant is `legible translate` of the mutated COBOL, so the cage
 judges exactly the behaviour cobc runs.
 
-The module under test is a parameter: `MODULE=CTRRULE` (default) or `MODULE=GLDERIVE`, configured in `modules/<MODULE>.conf` (unit-test driver, linkage name, coupled callee, upstream contract).
+The module under test is a parameter: `MODULE=CTRRULE` (default), `MODULE=GLDERIVE` or `MODULE=PAYLIMIT`, configured in `modules/<MODULE>.conf` (unit-test driver, linkage name, coupled callee, upstream contract). Boundary recording is hex (`FUNCTION HEX-OF`), so recorded contracts handle COMP-3 and binary fields. A callee can be coupled through a hand-written contract (`CALLEE_MODE=faithful`, CTRRULE) or through Legible's own translation of the callee (`CALLEE_MODE=translated`, PAYLIMIT).
 
 ## Files
 
@@ -50,10 +50,11 @@ The module under test is a parameter: `MODULE=CTRRULE` (default) or `MODULE=GLDE
 MODULE=CTRRULE  bench/compositional/run.sh > ctrrule.tsv
 MODULE=GLDERIVE bench/compositional/run.sh > glderive.tsv   # work dir: /tmp/legible-compositional/$MODULE
 MODULE=GLDERIVE COUPLED_ENV="RECORDED_CONTRACT=1 DOMAIN_CONTRACT=1" bench/compositional/run.sh > glderive-domain.tsv
+MODULE=PAYLIMIT bench/compositional/run.sh > paylimit.tsv
 ```
 
 About 4–6 s per mutant (one full EOD run each); roughly 12 minutes for 159 mutants.
 
 ## Results
 
-`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113 and the sequential cage 114. The coupled cage's one miss (`019`) is cross-call `WORKING-STORAGE` state, which the sequential cage catches. `results/2026-12-08-glderive/` adds `recorded.txt`, the 170 boundary calls the coupled cage used: of 78 EOD-changing mutants, the isolated cage caught 19, the unit tests 53, the coupled and sequential cages 78. `results/2026-12-08-glderive-domain/` repeats it with the domain contract (`domain.txt`): the sequential cage catches all 109 mutants. Write-up: `FINDINGS.md`, section "Compositional cage check".
+`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113 and the sequential cage 114. The coupled cage's one miss (`019`) is cross-call `WORKING-STORAGE` state, which the sequential cage catches. `results/2026-12-08-glderive/` adds `recorded.txt`, the 170 boundary calls the coupled cage used: of 78 EOD-changing mutants, the isolated cage caught 19, the unit tests 53, the coupled and sequential cages 78. `results/2026-12-08-glderive-domain/` repeats it with the domain contract (`domain.txt`): the sequential cage catches all 109 mutants. `results/2026-12-09-paylimit/` uses only automatic contracts and a translated callee: of 42 EOD-changing mutants the isolated cage caught 39, the unit tests 42, the coupled cage 40, the sequential cage 42. Write-up: `FINDINGS.md`, section "Compositional cage check".

@@ -5,12 +5,12 @@
 # Per run: pick one recorded block as the base; every linkage field inside the recorded
 # prefix comes from the base with 70% probability, otherwise from another recorded block
 # (field-wise recombination). Fields past the recorded prefix keep their fuzzed bytes.
-# RECORDS-FILE: one block per line, "LGREC:<bytes>|" (printable DISPLAY data only).
+# RECORDS-FILE: one block per line, "LGREC:<hex>|" (FUNCTION HEX-OF of the linkage prefix).
 use strict; use warnings;
 my ($linkage, $records) = @ARGV;
 open my $rf, '<', $records or die "$records: $!";
 my @recs;
-while (<$rf>) { next unless /^LGREC:(.*)\|\s*$/; push @recs, $1; }
+while (<$rf>) { next unless /^LGREC:([0-9A-Fa-f]+)\|\s*$/; push @recs, uc $1; }
 die "no records" unless @recs;
 my %seen; @recs = grep { !$seen{$_}++ } @recs;
 my $javarecs = join(",\n      ", map { my $s = $_; $s =~ s/\\/\\\\/g; $s =~ s/"/\\"/g; "\"$s\"" } @recs);
@@ -23,12 +23,12 @@ $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boo
   private static void applyRecorded(ProgramContext ctx, long seed) {
     byte[] buffer = ctx.linkage.get("$linkage");
     long x = HostEnv.mix(seed ^ 0x7ec0bdL);
-    byte[] base = RECORDED[(int) Math.floorMod(x, (long) RECORDED.length)].getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+    byte[] base = CobolRuntime.bytesFromHex(RECORDED[(int) Math.floorMod(x, (long) RECORDED.length)]);
     for (int field = 0; field < F_LEN.length; field++) {
       if (!"$linkage".equals(F_ROOT[field]) || F_OFF[field] + F_LEN[field] > base.length) continue;
       x = HostEnv.mix(x);
       byte[] src = Math.floorMod(x, 100L) < 70 ? base
-          : RECORDED[(int) Math.floorMod(x >>> 8, (long) RECORDED.length)].getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+          : CobolRuntime.bytesFromHex(RECORDED[(int) Math.floorMod(x >>> 8, (long) RECORDED.length)]);
       System.arraycopy(src, F_OFF[field], buffer, F_OFF[field], F_LEN[field]);
     }
   }
