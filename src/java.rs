@@ -2871,7 +2871,7 @@ impl<'a> Gen<'a> {
         } else if numeric {
             let left_value = self.numeric_expr(left);
             let right_value = self.numeric_expr(right);
-            format!("({}).compareTo({})", left_value, right_value)
+            format!("CobolRuntime.cmp({}, {})", left_value, right_value)
         } else {
             self.alpha_compare_expr(left, right)
         };
@@ -2939,11 +2939,14 @@ impl<'a> Gen<'a> {
                         java_string(&numeric_literal_string(&literal_java_value(high)))
                     );
                     parts.push(format!(
-                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        "(CobolRuntime.cmp({0}, {1}) >= 0 && CobolRuntime.cmp({0}, {2}) <= 0)",
                         actual, low_num, high_num
                     ));
                 } else {
-                    parts.push(format!("(({0}).compareTo({1}) == 0)", actual, low_num));
+                    parts.push(format!(
+                        "(CobolRuntime.cmp({0}, {1}) == 0)",
+                        actual, low_num
+                    ));
                 }
             } else {
                 let actual = self.string_read(&access);
@@ -4497,7 +4500,7 @@ impl<'a> Gen<'a> {
                     let low = self.numeric_expr(low_tokens);
                     let high = self.numeric_expr(high_tokens);
                     parts.push(format!(
-                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        "(CobolRuntime.cmp({0}, {1}) >= 0 && CobolRuntime.cmp({0}, {2}) <= 0)",
                         subject_value, low, high
                     ));
                 } else {
@@ -4511,7 +4514,7 @@ impl<'a> Gen<'a> {
             if numeric {
                 let left = self.numeric_expr(subject);
                 let right = self.numeric_expr(when);
-                parts.push(format!("({}).compareTo({}) == 0", left, right));
+                parts.push(format!("CobolRuntime.cmp({}, {}) == 0", left, right));
             } else {
                 parts.push(format!("({}) == 0", self.alpha_compare_expr(subject, when)));
             }
@@ -6192,6 +6195,18 @@ public final class CobolRuntime {
     }
     if (creditDebit) out.append(negative ? pattern.substring(body) : "  ");
     writeAlpha(memory, off, out.length(), out.toString());
+  }
+
+  /**
+   * Numeric comparison used by generated conditions. When CMPLOG is non-null (set by a fuzz
+   * harness for one oracle run) both operands are recorded, so inputs can be placed exactly on
+   * the boundaries the program actually compares against. Behaviour is otherwise unchanged.
+   */
+  public static java.util.List<BigDecimal> CMPLOG;
+
+  public static int cmp(BigDecimal a, BigDecimal b) {
+    if (CMPLOG != null && CMPLOG.size() < 8192) { CMPLOG.add(a); CMPLOG.add(b); }
+    return a.compareTo(b);
   }
 
   /** One STRING source with its DELIMITED phrase; a null delimiter means DELIMITED BY SIZE. */

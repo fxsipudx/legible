@@ -31,6 +31,7 @@ The module under test is a parameter: `MODULE=CTRRULE` (default), `MODULE=GLDERI
 - `patch-sequence.pl` — sequential mode for the sequential cage (`SEQUENCE=K`); run-unit persistence of `WORKING-STORAGE`, `INDEXED BY` values and serial `SEARCH` position is native to `legible translate`. Result directories dated 2026-12-08 were produced before that fix, with an equivalent bench-side patch
 - `patch-recorded-contract.pl` — generic upstream contract: linkage inputs recorded at the module boundary during a real EOD run, recombined field-wise (`RECORDED_CONTRACT=1`)
 - `patch-domain-contract.pl` — domain contract: field groups redrawn from reference data, with an invalid class (`DOMAIN_CONTRACT=1`); a module's `domain_spec` writes the spec
+- `patch-boundary-contract.pl` — boundary contract (`BOUNDARY_CONTRACT=1`): runs the oracle once with `CobolRuntime.CMPLOG` on and sets one numeric input to a logged comparison operand, exactly or one unit either side
 - `common.sh`, `modules/` — shared helpers and per-module configuration
 - `XCALL.cbl` — two sequential CALLs to CTRRULE in one run unit; shows cross-call WORKING-STORAGE state
 - `XGLD.cbl` — two override-GL lookups in one run unit; shows serial `SEARCH` continuing from a persisted index
@@ -50,11 +51,11 @@ The module under test is a parameter: `MODULE=CTRRULE` (default), `MODULE=GLDERI
 MODULE=CTRRULE  bench/compositional/run.sh > ctrrule.tsv
 MODULE=GLDERIVE bench/compositional/run.sh > glderive.tsv   # work dir: /tmp/legible-compositional/$MODULE
 MODULE=GLDERIVE COUPLED_ENV="RECORDED_CONTRACT=1 DOMAIN_CONTRACT=1" bench/compositional/run.sh > glderive-domain.tsv
-MODULE=PAYLIMIT bench/compositional/run.sh > paylimit.tsv
+MODULE=PAYLIMIT bench/compositional/run.sh > paylimit.tsv   # recorded + domain + boundary contracts
 ```
 
 About 4–6 s per mutant (one full EOD run each); roughly 12 minutes for 159 mutants.
 
 ## Results
 
-`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113 and the sequential cage 114. The coupled cage's one miss (`019`) is cross-call `WORKING-STORAGE` state, which the sequential cage catches. `results/2026-12-08-glderive/` adds `recorded.txt`, the 170 boundary calls the coupled cage used: of 78 EOD-changing mutants, the isolated cage caught 19, the unit tests 53, the coupled and sequential cages 78. `results/2026-12-08-glderive-domain/` repeats it with the domain contract (`domain.txt`): the sequential cage catches all 109 mutants. `results/2026-12-09-paylimit/` uses only automatic contracts and a translated callee: of 42 EOD-changing mutants the isolated cage caught 39, the unit tests 42, the coupled cage 40, the sequential cage 42. Write-up: `FINDINGS.md`, section "Compositional cage check".
+`results/2026-12-08-ctrrule/`: `results.tsv` (one row per mutant; `000` is the unmutated control) and `mutants.tsv` (id, line, operator, before, after). Of 114 mutants that change EOD output, the isolated cage caught 10, the unit tests 93, the coupled cage 113 and the sequential cage 114. The coupled cage's one miss (`019`) is cross-call `WORKING-STORAGE` state, which the sequential cage catches. `results/2026-12-08-glderive/` adds `recorded.txt`, the 170 boundary calls the coupled cage used: of 78 EOD-changing mutants, the isolated cage caught 19, the unit tests 53, the coupled and sequential cages 78. `results/2026-12-08-glderive-domain/` repeats it with the domain contract (`domain.txt`): the sequential cage catches all 109 mutants. `results/2026-12-09-paylimit/` uses only automatic contracts and a translated callee: of 42 EOD-changing mutants the isolated cage caught 39, the unit tests 42, the coupled cage 40, the sequential cage 42. `results/2026-12-09-paylimit-boundary/` adds the boundary contract: the sequential cage catches 142 of 145 mutants (was 127). Write-up: `FINDINGS.md`, section "Compositional cage check".

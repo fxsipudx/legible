@@ -907,7 +907,8 @@ fn cobol_semantics_entry_odo_file_status_hex_and_verbose_conditions() {
         "READ did not update FILE STATUS"
     );
     assert!(
-        stage0.contains(")).compareTo(CobolRuntime.readDisplayDecimal") && stage0.contains(") < 0"),
+        stage0.contains("CobolRuntime.cmp(CobolRuntime.readDisplayDecimal")
+            && stage0.contains(") < 0"),
         "verbose LESS THAN comparison missing"
     );
     assert!(

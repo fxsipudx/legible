@@ -484,7 +484,31 @@ All 42 tests pass; `verify-java` still passes on CardDemo 44/44 and GenApp 31/31
 
 Across three modules (413 mutants, 234 changing EOD output): isolated cage 68 (29%), unit tests 188 (80%), sequential cage 234 (100%).
 
-Next: a boundary contract (amounts at and around each limit and threshold), then replace CTRRULE's hand-picked dates and amounts with the generic recorded and domain contracts.
+### Boundary contract from comparison-operand feedback
+
+Exact-boundary mutants survive because neither recorded traffic nor reference values put an amount exactly on a limit, and many limits are computed (per-type limit × segment multiplier, used-today plus amount). Rather than guess boundaries from the source, the boundary contract asks the oracle:
+
+- Generated numeric comparisons now go through `CobolRuntime.cmp(a, b)` (`src/java.rs`): relational conditions, `EVALUATE` subject/`WHEN` equality, and numeric 88-level and `THRU` ranges. It is `a.compareTo(b)` unless a harness sets `CobolRuntime.CMPLOG`, in which case both operands are recorded.
+- `patch-boundary-contract.pl` (`BOUNDARY_CONTRACT=1`): in half the runs, the harness executes the oracle once on the prepared input with logging on, then sets one numeric linkage field to a logged operand, exactly or one unit either side at that field's scale. This is the comparison-operand feedback ("cmplog") technique from coverage-guided fuzzing, applied to an equivalence cage.
+
+PAYLIMIT with recorded + domain + boundary contracts (`results/2026-12-09-paylimit-boundary/`):
+
+| judge | EOD-changing caught (of 42) | all mutants caught (of 145) |
+|---|---:|---:|
+| coupled cage | 40 | 137 (was 122) |
+| **sequential cage** | **42** | **142** (was 127) |
+
+15 verdicts flipped from pass to kill and none the other way; compile, unit-test and EOD columns are identical to the run without the boundary contract. The three survivors:
+
+- `020` deletes `MOVE 00 TO PLM-RETURN-CODE` on the approve path, where the return code is already zero from initialisation. Equivalent; no input distinguishes it.
+- `001` moves the new-account window from 30 to 31 days. The boundary is on account age, computed by `DATEUTIL` from two input dates; reaching it needs an open date exactly 30 days before the business date.
+- `082` changes `PLM-TXN-LIMIT > WS-NEW-ACCT-ACH-LIMIT` to `>=`. Both sides are computed; no single input field maps onto the boundary.
+
+Both real survivors need a boundary that is a function of several inputs, which single-field operand feedback cannot reach. That is the current edge.
+
+The `cmp` hook required updating one text-shape assertion in `tests/java_translate.rs` (it looked for `)).compareTo(` in generated code); all 43 tests pass and `verify-java` still passes on CardDemo 44/44 and GenApp 31/31.
+
+Next: replace CTRRULE's hand-picked dates and amounts with the generic recorded, domain and boundary contracts, so all three modules use the same automatic configuration.
 
 ## What pure determinism already covers
 
