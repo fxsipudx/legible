@@ -3319,7 +3319,6 @@ impl<'a> Gen<'a> {
             "/** Deterministic mechanical Stage-0 translation. Auditable, not idiomatic. */\n",
         );
         out.push_str("public class Stage0Program implements ProgramContract {\n");
-        out.push_str("  private static final int MAX_STEPS = 25000;\n");
         out.push_str("  private static final int PROC_COUNT = ");
         out.push_str(&self.procedures.len().to_string());
         out.push_str(";\n\n");
@@ -3334,7 +3333,7 @@ impl<'a> Gen<'a> {
         out.push_str("    final java.util.Map<String,Integer> indexes;\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
         out.push_str("    final byte[] missing = new byte[256];\n");
         out.push_str(
-            "    ExecState(ProgramContext ctx) { this.ctx = ctx; this.indexes = ctx.indexes; }\n",
+            "    final int maxSteps;\n    ExecState(ProgramContext ctx) { this.ctx = ctx; this.indexes = ctx.indexes; this.maxSteps = ctx.maxSteps; }\n",
         );
         out.push_str("    byte[] mem(String key, int len) { return ctx.storage(key, len); }\n");
         out.push_str("    int indexValue(String name) { return indexes.getOrDefault(name, 1); }\n");
@@ -3353,7 +3352,7 @@ impl<'a> Gen<'a> {
         }
         out.push_str("    initHostRegisters(st);\n");
         out.push_str(
-            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n  }\n\n",
+            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n    if (st.steps >= st.maxSteps) {\n      ctx.stepBudgetExhausted = true;\n      ctx.env.unhandled(\"Stage0Program.java\", 0, \"step budget of \" + st.maxSteps + \" exhausted; execution stopped early\");\n    }\n  }\n\n",
         );
         out.push_str("  private void performRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    if (startPc < 0 || endPc < startPc || startPc >= PROC_COUNT || st.performStack.size() >= 512) {\n");
@@ -3368,7 +3367,7 @@ impl<'a> Gen<'a> {
         out.push_str("  private void runRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    int pc = startPc;\n");
         out.push_str(
-            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < MAX_STEPS) {\n",
+            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < st.maxSteps) {\n",
         );
         out.push_str("      if (pc == endPc + 1) break;\n");
         out.push_str("      int before = pc;\n");
@@ -3513,7 +3512,7 @@ impl<'a> Gen<'a> {
             self.emit_stmt(stmt, out, indent, next_pc);
             let _ = writeln!(
                 out,
-                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= MAX_STEPS) return {next_pc};"
+                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= st.maxSteps) return {next_pc};"
             );
         }
     }
@@ -4592,7 +4591,7 @@ impl<'a> Gen<'a> {
             };
             let count = self.int_expr(count_tokens);
             let var = self.next_temp("perfTimes");
-            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < MAX_STEPS; {var}++) {{");
+            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < st.maxSteps; {var}++) {{");
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
             }
@@ -4628,7 +4627,15 @@ impl<'a> Gen<'a> {
             let cond = self.condition_expr(cond_tokens);
             self.emit_store_numeric_inline(var_tokens, &init, out, indent);
             let guard = self.next_temp("varyGuard");
-            let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+            let _ = writeln!(out, "{pad}int {guard} = 0;");
+            let _ = writeln!(
+                out,
+                "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+            );
+            let _ = writeln!(
+                out,
+                "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+            );
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
             }
@@ -4653,14 +4660,30 @@ impl<'a> Gen<'a> {
                 .any(|pair| pair[0].text == "TEST" && pair[1].text == "AFTER");
             let guard = self.next_temp("untilGuard");
             if test_after {
-                let _ = writeln!(out, "{pad}for (int {guard} = 0; {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                let _ = writeln!(out, "{pad}int {guard} = 0;");
+                let _ = writeln!(
+                    out,
+                    "{pad}for (; !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
                 }
                 let _ = writeln!(out, "{pad}  if ({cond}) break;");
                 let _ = writeln!(out, "{pad}}}");
             } else {
-                let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                let _ = writeln!(out, "{pad}int {guard} = 0;");
+                let _ = writeln!(
+                    out,
+                    "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
                 }
@@ -5997,31 +6020,58 @@ public final class CobolRuntime {
     StringBuilder out = new StringBuilder();
     for (int i = 0; i < picture.length(); i++) {
       char ch = Character.toUpperCase(picture.charAt(i));
-      out.append(ch);
-      if (i + 1 < picture.length() && picture.charAt(i) == '(') {
+      if (ch == '(' && out.length() > 0) {
+        // X(n): repeat the preceding symbol n times in total
         int j = i + 1;
         StringBuilder countText = new StringBuilder();
         while (j < picture.length() && Character.isDigit(picture.charAt(j))) countText.append(picture.charAt(j++));
         if (j < picture.length() && picture.charAt(j) == ')' && countText.length() > 0) {
+          char repeated = out.charAt(out.length() - 1);
           int count = Integer.parseInt(countText.toString());
-          for (int k = 1; k < count; k++) out.append(ch);
+          for (int k = 1; k < count; k++) out.append(repeated);
           i = j;
+          continue;
         }
       }
+      out.append(ch);
     }
     return out.toString();
   }
 
+  /**
+   * MOVE to a numeric-edited item: digit positions 9 Z * and floating insertion strings
+   * (+ - $ repeated: the first is the symbol position, the rest are digit positions);
+   * insertion characters , B 0 / . ; fixed signs + - CR DB; zero suppression ends at the
+   * first non-zero digit or the decimal point; an all-suppressed zero value is blank (or
+   * asterisks, keeping the point, for * fill).
+   */
   public static void writeNumericEdited(byte[] memory, int off, String picPattern, BigDecimal value) {
     if (value == null) value = BigDecimal.ZERO;
     String pattern = expandPicture(picPattern == null ? "9" : picPattern);
+    int len = pattern.length();
+    // trailing CR / DB occupy two positions
+    boolean creditDebit = len >= 2 && (pattern.endsWith("CR") || pattern.endsWith("DB"));
+    int body = creditDebit ? len - 2 : len;
+    // floating symbol: + - or $ occurring at least twice in the body
+    char floating = 0;
+    for (char candidate : new char[] {'+', '-', '$'}) {
+      int count = 0;
+      for (int i = 0; i < body; i++) if (pattern.charAt(i) == candidate) count++;
+      if (count >= 2) { floating = candidate; break; }
+    }
+    int firstFloating = floating == 0 ? -1 : pattern.indexOf(floating);
+    boolean[] digitPos = new boolean[len];
     int digitPositions = 0;
     int scale = 0;
     boolean afterDot = false;
-    for (int i = 0; i < pattern.length(); i++) {
+    boolean hasNine = false;
+    for (int i = 0; i < body; i++) {
       char ch = pattern.charAt(i);
       if (ch == '.' || ch == 'V') afterDot = true;
-      if (ch == '9' || ch == 'Z' || ch == '*') {
+      boolean digit = ch == '9' || ch == 'Z' || ch == '*' || (ch == floating && i != firstFloating);
+      if (ch == '9') hasNine = true;
+      if (digit) {
+        digitPos[i] = true;
         digitPositions++;
         if (afterDot) scale++;
       }
@@ -6029,28 +6079,61 @@ public final class CobolRuntime {
     BigInteger units = decimalUnits(value.abs(), scale, false).mod(BigInteger.TEN.pow(Math.max(1, digitPositions)));
     String digits = units.toString();
     if (digits.length() < digitPositions) digits = "0".repeat(digitPositions - digits.length()) + digits;
-    boolean negative = value.signum() < 0;
-    boolean suppress = true;
-    int digitIndex = 0;
+    boolean negative = value.signum() < 0 && units.signum() != 0;
+    // GnuCOBOL: a trailing fixed sign also shows a value that truncates to zero at the
+    // picture's scale but not at one more decimal place (-0.004 into 9.99- gives 0.00-)
+    boolean negativeTrailing = value.signum() < 0
+        && decimalUnits(value.abs(), scale + 1, false)
+            .mod(BigInteger.TEN.pow(Math.max(1, digitPositions) + 1)).signum() != 0;
+    boolean asterisk = pattern.indexOf('*') >= 0;
+    char fill = asterisk ? '*' : ' ';
     StringBuilder out = new StringBuilder();
-    for (int i = 0; i < pattern.length(); i++) {
+    if (units.signum() == 0 && !hasNine) {
+      // value zero and every digit position suppresses: blank, or asterisks keeping the point
+      for (int i = 0; i < len; i++) {
+        char ch = pattern.charAt(i);
+        if (ch == 'V') continue;
+        out.append(asterisk ? (ch == '.' ? '.' : '*') : ' ');
+      }
+      writeAlpha(memory, off, out.length(), out.toString());
+      return;
+    }
+    boolean significant = false;
+    int digitIndex = 0;
+    int lastSuppressed = -1; // output index of the rightmost suppressed position so far
+    for (int i = 0; i < body; i++) {
       char ch = pattern.charAt(i);
-      if (ch == '9' || ch == 'Z' || ch == '*') {
-        char digit = digitIndex < digits.length() ? digits.charAt(digitIndex++) : '0';
-        if (digit != '0' || ch == '9' || i == pattern.length() - 1) suppress = false;
-        if (ch == 'Z' && suppress) out.append(' ');
-        else if (ch == '*' && suppress) out.append('*');
-        else out.append(digit);
-      } else if (ch == ',') {
-        out.append(suppress ? ' ' : ',');
+      if (ch == 'V') continue;
+      if (digitPos[i]) {
+        char digit = digits.charAt(digitIndex++);
+        if (!significant && (digit != '0' || ch == '9')) significant = true;
+        if (significant) out.append(digit);
+        else { lastSuppressed = out.length(); out.append(ch == '*' ? '*' : ' '); }
+      } else if (ch == '.') {
+        if (!significant) significant = true;
+        out.append('.');
+      } else if (ch == ',' || ch == 'B' || ch == '0' || ch == '/') {
+        char shown = ch == 'B' ? ' ' : ch;
+        if (significant) out.append(shown);
+        else { lastSuppressed = out.length(); out.append(fill); }
+      } else if (ch == floating && i == firstFloating) {
+        lastSuppressed = out.length();
+        out.append(' ');
       } else if (ch == '+' || ch == '-') {
-        boolean show = ch == '+' || negative || !suppress;
-        out.append(show ? (negative ? '-' : '+') : ' ');
+        boolean trailing = i == body - 1 && i > 0;
+        boolean neg = trailing ? negativeTrailing : negative;
+        out.append(neg ? '-' : (ch == '+' ? '+' : ' '));
       } else {
         out.append(ch);
       }
     }
-    writeAlpha(memory, off, pattern.length(), out.toString());
+    if (floating != 0 && lastSuppressed >= 0) {
+      // the floating symbol sits immediately left of the first significant character
+      char symbol = floating == '$' ? '$' : floating == '+' ? (negative ? '-' : '+') : (negative ? '-' : ' ');
+      out.setCharAt(lastSuppressed, symbol);
+    }
+    if (creditDebit) out.append(negative ? pattern.substring(body) : "  ");
+    writeAlpha(memory, off, out.length(), out.toString());
   }
 
   // ---- Intrinsic functions (GnuCOBOL 3.2 semantics) ----
@@ -6551,6 +6634,9 @@ final class ProgramContext {
   public final Map<String, byte[]> storage = new LinkedHashMap<>();
   /** INDEXED BY index values; persist across calls together with storage. */
   public final Map<String, Integer> indexes = new LinkedHashMap<>();
+  /** Statement budget per call; exceeding it stops execution and sets stepBudgetExhausted. */
+  public int maxSteps = 25000;
+  public boolean stepBudgetExhausted;
   public int returnCode;
   public HostEnv env = new HostEnv(1L);
 
@@ -7480,7 +7566,7 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
 
     static int run(String[] args) {
       if (args.length < 2) {
-        System.out.println("disk-run usage: --disk-run stage0|candidate [--file SELECT=PATH]... [--line-seq SELECT]... [--arg NAME=HEX]... [--stdout FILE] [--current-date VALUE]");
+        System.out.println("disk-run usage: --disk-run stage0|candidate [--file SELECT=PATH]... [--line-seq SELECT]... [--arg NAME=HEX]... [--stdout FILE] [--current-date VALUE] [--max-steps N]");
         return 2;
       }
       String mode = args[1];
@@ -7489,6 +7575,7 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
       Map<String, String> hexArgs = new LinkedHashMap<>();
       String stdoutPath = null;
       String currentDate = null;
+      int maxSteps = 100_000_000;
       for (int i = 2; i < args.length; i++) {
         if ("--file".equals(args[i]) && i + 1 < args.length) {
           String spec = args[++i];
@@ -7504,6 +7591,8 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
           stdoutPath = args[++i];
         } else if ("--current-date".equals(args[i]) && i + 1 < args.length) {
           currentDate = args[++i];
+        } else if ("--max-steps".equals(args[i]) && i + 1 < args.length) {
+          maxSteps = Integer.parseInt(args[++i]);
         }
       }
 
@@ -7518,6 +7607,8 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
           for (int i = 0; i < Math.min(target.length, incoming.length); i++) target[i] = incoming[i];
         }
       }
+      // a real run gets a large statement budget; running out is an error, not a silent stop
+      ctx.maxSteps = maxSteps;
       DiskHostEnv env = new DiskHostEnv(files, lineSeq);
       if (currentDate != null) env.setCurrentDate(currentDate);
       ctx.env = env;
@@ -7543,6 +7634,10 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
         }
       } else {
         System.out.print(displayText);
+      }
+      if (ctx.stepBudgetExhausted) {
+        System.out.println("disk-run error=step-budget-exhausted max-steps=" + maxSteps);
+        return 1;
       }
       System.out.println("RETURN_CODE=" + ctx.returnCode);
       return Math.max(0, Math.min(255, ctx.returnCode));

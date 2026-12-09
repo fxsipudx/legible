@@ -2048,3 +2048,151 @@ TNC2=+00000000\nTNV3=+00000003\nSTR=<-12.50 CR>         |\nDSP=$1,234.56|\n";
     assert!(stage0.contains("CobolRuntime.unhandledNumeric(st.ctx.env"));
     assert!(stage0.contains("FUNCTION RANDOM(7)"));
 }
+
+/// Numeric editing: floating insertion strings (`-(7)9.99`, `+++,++9.99`, `$$$,$$9.99`,
+/// `----.--`), CR/DB, asterisk fill, B insertion, and a decimal point inside the picture
+/// (`9999.99-`). Expected output is GnuCOBOL 3.2; differential runs over 864 picture/value
+/// pairs matched it except where a value overflows the field (see FINDINGS.md).
+#[test]
+fn numeric_edited_pictures_match_cobc() {
+    let dir = temp_dir("numeric-edited");
+    let program = dir.join("EDITPIC.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. EDITPIC.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  E1         PIC -(7)9.99.
+       01  E2         PIC +++,++9.99.
+       01  E3         PIC $$$,$$9.99.
+       01  E4         PIC ZZZ9.99CR.
+       01  E5         PIC ZZZ9.99DB.
+       01  E6         PIC ***,***.**.
+       01  E7         PIC 9999.99-.
+       01  E8         PIC ----.--.
+       01  E9         PIC 99B99B99.
+       01  E10        PIC Z9.99-.
+       01  VALS.
+           05 FILLER PIC S9(7)V9(3) VALUE 0.
+           05 FILLER PIC S9(7)V9(3) VALUE -5.
+           05 FILLER PIC S9(7)V9(3) VALUE 0.05.
+           05 FILLER PIC S9(7)V9(3) VALUE -1234.56.
+           05 FILLER PIC S9(7)V9(3) VALUE -0.004.
+       01  VALS-R REDEFINES VALS.
+           05 V PIC S9(7)V9(3) OCCURS 5.
+       01  I PIC 9.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           PERFORM VARYING I FROM 1 BY 1 UNTIL I > 5
+               MOVE V(I) TO E1 E2 E3 E4 E5 E6 E7 E8 E9 E10
+               DISPLAY '[' E1 '|' E2 '|' E3 '|' E4 '|' E5 ']'
+               DISPLAY '[' E6 '|' E7 '|' E8 '|' E9 '|' E10 ']'
+           END-PERFORM
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate EDITPIC failed");
+    assert_success(&verify_java(&out_dir, 10, false), "verify EDITPIC failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "[       0.00|     +0.00|     $0.00|   0.00  |   0.00  ]\n\
+[*******.**|0000.00 |       |00 00 00| 0.00 ]\n\
+[      -5.00|     -5.00|     $5.00|   5.00CR|   5.00DB]\n\
+[******5.00|0005.00-|  -5.00|00 00 05| 5.00-]\n\
+[       0.05|     +0.05|     $0.05|   0.05  |   0.05  ]\n\
+[*******.05|0000.05 |    .05|00 00 00| 0.05 ]\n\
+[   -1234.56| -1,234.56| $1,234.56|1234.56CR|1234.56DB]\n\
+[**1,234.56|1234.56-|-234.56|00 12 34|34.56-]\n\
+[       0.00|     +0.00|     $0.00|   0.00  |   0.00  ]\n\
+[*******.**|0000.00-|       |00 00 00| 0.00-]\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("editpic-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile EDITPIC failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native EDITPIC failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+}
+
+/// A run that exceeds the statement budget must fail loudly, never stop silently with RC 0.
+/// The disk runner's default budget is large enough for real batch runs; `--max-steps`
+/// lowers it.
+#[test]
+fn step_budget_exhaustion_is_reported_not_silent() {
+    let dir = temp_dir("step-budget");
+    let program = dir.join("LONGLOOP.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LONGLOOP.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I       PIC 9(7) VALUE 0.
+       01  WS-SUM     PIC 9(12) VALUE 0.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 200000
+               ADD WS-I TO WS-SUM
+           END-PERFORM
+           DISPLAY WS-SUM
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate LONGLOOP failed");
+    assert_success(&verify_java(&out_dir, 3, false), "verify LONGLOOP failed");
+    let disk_run = |extra: &[&str]| {
+        run({
+            let mut command = Command::new(java_tool("java"));
+            command
+                .arg("-XX:-UsePerfData")
+                .arg("-cp")
+                .arg(out_dir.join("classes"))
+                .arg("EquivalenceHarness")
+                .arg("--disk-run")
+                .arg("stage0")
+                .args(extra)
+                .current_dir(&dir);
+            command
+        })
+    };
+    // 200,000 iterations: beyond the old silent caps (25,000 steps, 100,000 loop passes)
+    let full = disk_run(&[]);
+    assert_success(&full, "full LONGLOOP run failed");
+    let full_stdout = String::from_utf8_lossy(&full.stdout);
+    assert!(full_stdout.starts_with("020000100000\n"), "{full_stdout}");
+    assert!(full_stdout.contains("RETURN_CODE=0"));
+
+    let capped = disk_run(&["--max-steps", "1000"]);
+    assert!(!capped.status.success(), "exhausted budget must not exit 0");
+    let capped_stdout = String::from_utf8_lossy(&capped.stdout);
+    assert!(
+        capped_stdout.contains("disk-run error=step-budget-exhausted max-steps=1000"),
+        "{capped_stdout}"
+    );
+}

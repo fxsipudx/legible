@@ -162,8 +162,14 @@ fn parse_data_items(
                             for (token_pos, token) in line_tokens.iter().enumerate().skip(2) {
                                 if token.text == "PIC" || token.text == "PICTURE" {
                                     let mut parts = Vec::new();
-                                    for next in line_tokens.iter().skip(token_pos + 1) {
-                                        if next.text == "." {
+                                    let rest = &line_tokens[token_pos + 1..];
+                                    for (k, next) in rest.iter().enumerate() {
+                                        // a period glued to further picture characters
+                                        // (`9.99-`) is a decimal point, not the end
+                                        let glued = rest.get(k + 1).is_some_and(|after| {
+                                            after.line == next.line && after.col == next.col + 1
+                                        });
+                                        if next.text == "." && !glued {
                                             break;
                                         }
                                         parts.push(next.text.as_str());

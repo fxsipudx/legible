@@ -440,13 +440,26 @@ Verification: a differential program applying every new intrinsic to file record
 
 Remaining reported (not silent) intrinsic sites: core-banking 0, CardDemo 0, GenApp 1 (`RANDOM`, no deterministic equivalent), ORCA 20 (`BYTE-LENGTH` with arguments the translator cannot resolve, `CONCATENATE`, `SUBSTITUTE`, and one `TRIM` in numeric context).
 
-Found while testing and not yet fixed:
+### Numeric editing and the step budget fixed in the translator
 
-- Floating-sign edited pictures render wrongly: `PIC -(7)9.99` emits literal `(` characters, and `PIC --------9.99` keeps only the last integer digit.
-- Stage-0 stops silently at `MAX_STEPS = 25000` with return code 0, so a long batch run can truncate without any signal.
-- `STRING` compiles only the sources before the first `DELIMITED` phrase.
+Two more silent-wrong-output bugs found while testing intrinsics:
 
-Next: the edited-picture and step-limit bugs (both silent wrong output), then the domain contract for CTRRULE.
+**Numeric-edited pictures.** Four separate defects:
+
+- `expandPicture` repeated the `(` itself for `X(n)`, so `-(7)9.99` printed `(((((((`.
+- Floating insertion strings (`----9.99`, `+++,++9.99`, `$$$,$$9.99`) were not implemented: `+`/`-` were single sign characters and only `9 Z *` were digit positions, so `--------9.99` turned `16636.32` into `6.32`.
+- The PIC collectors (`layout.rs` and the structural `parse.rs`) stopped at the first `.` token, cutting pictures with a decimal point followed by non-digits: `$(5)9.99-` became `$(5)9`, `***,***.**` became `***,***`.
+- Pictures whose only digit positions are a floating string (`----.--`) were classified alphanumeric, and `CR`/`DB` fields were one or two bytes short.
+
+`writeNumericEdited` now implements floating insertion (`+ - $`), zero suppression ending at the first non-zero digit or the decimal point, insertion characters `, B 0 /`, fixed `+ -` and `CR`/`DB`, and the all-zero blank/asterisk cases. GnuCOBOL shows a trailing fixed sign when the value is non-zero one decimal place beyond the picture's scale (`-0.004` into `9.99-` gives `0.00-`) but leading signs and `CR`/`DB` only when the truncated value is non-zero; both are modelled. Differential runs against cobc: 672 pairs (28 pictures × 24 values) and 192 pairs (16 sign-edge pictures × 12 values) match except 5 pairs where the value overflows the field, where GnuCOBOL's zero suppression is inconsistent across pictures and the COBOL standard leaves the result undefined. Test `numeric_edited_pictures_match_cobc` fails on the previous translator.
+
+**Silent step limit.** Stage-0 stopped every call at a hard-coded 25,000 statements, and `PERFORM ... UNTIL` loops at 100,000 passes, returning RC 0 either way; an 8,000-record batch run stopped after 2,157 output lines with no signal. The budget is now `ProgramContext.maxSteps`: 25,000 for fuzz runs, 100,000,000 for `--disk-run` (override with `--max-steps N`). Hitting it, including the loop guard, sets `stepBudgetExhausted`, records a trace entry, and makes the disk runner exit 1 with `disk-run error=step-budget-exhausted`. The 8,000-record run now completes and matches cobc on every line. Test `step_budget_exhaustion_is_reported_not_silent`.
+
+All 42 tests pass; `verify-java` still passes on CardDemo 44/44 and GenApp 31/31; re-judged benchmark rows match the committed results.
+
+Still open: `STRING` compiles only the sources before the first `DELIMITED` phrase.
+
+Next: the domain contract for CTRRULE (its dates and amounts are hand-picked).
 
 ## What pure determinism already covers
 
