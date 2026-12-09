@@ -2308,3 +2308,327 @@ A,B\n";
         assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
     }
 }
+
+/// LOCAL-STORAGE is initialised on every CALL while WORKING-STORAGE persists for the run unit.
+/// Expected values are GnuCOBOL 3.2 output (001001, 002001, 003001).
+#[test]
+fn local_storage_resets_every_call_working_storage_persists() {
+    let dir = temp_dir("local-storage");
+    let program = dir.join("LSPROG.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LSPROG.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-CALLS          PIC 9(3) VALUE 0.
+       LOCAL-STORAGE SECTION.
+       01  LS-CALLS          PIC 9(3) VALUE 0.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-WS         PIC 9(3).
+           05  LK-LS         PIC 9(3).
+       PROCEDURE DIVISION USING LK-PARMS.
+       MAIN-PARA.
+           ADD 1 TO WS-CALLS
+           ADD 1 TO LS-CALLS
+           MOVE WS-CALLS TO LK-WS
+           MOVE LS-CALLS TO LK-LS
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate LSPROG failed");
+    assert_success(&verify_java(&out_dir, 20, false), "verify LSPROG failed");
+    let driver = r#"public class LocalStorageDriver {
+  public static void main(String[] args) {
+    ProgramContext ctx = new ProgramContext();
+    StringBuilder out = new StringBuilder();
+    for (int call = 0; call < 3; call++) {
+      byte[] parms = ctx.arg(0, "LK-PARMS", 6);
+      new Stage0Program().execute(ctx);
+      out.append(new String(parms, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+    }
+    System.out.print(out);
+  }
+}
+"#;
+    let test_dir = dir.join("driver");
+    fs::create_dir_all(&test_dir).unwrap();
+    let output = compile_and_run_driver(&test_dir, &out_dir, "LocalStorageDriver", driver);
+    assert_eq!(output, "001001\n002001\n003001\n");
+}
+
+/// NUMVAL / NUMVAL-C follow GnuCOBOL 3.2: digits wherever they occur, the first '.' is the
+/// point, the first sign decides, CR/DB makes the value negative and ends the scan. Expected
+/// output is cobc's; a differential run over 20,000 random strings also matched it.
+#[test]
+fn numval_matches_cobc() {
+    let dir = temp_dir("numval");
+    let program = dir.join("NV.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NV.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  S PIC X(12).
+       01  R PIC S9(9)V9(4) SIGN LEADING SEPARATE.
+       PROCEDURE DIVISION.
+           MOVE '12.50 CR' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '123-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1 23' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '  -12.50  ' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '+ 7' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12.50 DB' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12.50-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1,234.56' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '$1,234.56' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-$12.34' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '$-12.34' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1A3' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '.5' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '5.' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '  12  ' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '0.004-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12cr' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1.2.3' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '99999999.99' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-0' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1C' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate NV failed");
+    assert_success(&verify_java(&out_dir, 5, false), "verify NV failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "N  [12.50 CR    ] -000000012.5000\n\
+NC [12.50 CR    ] -000000012.5000\n\
+N  [123-        ] -000000123.0000\n\
+NC [123-        ] -000000123.0000\n\
+N  [1 23        ] +000000123.0000\n\
+NC [1 23        ] +000000123.0000\n\
+N  [  -12.50    ] -000000012.5000\n\
+NC [  -12.50    ] -000000012.5000\n\
+N  [+ 7         ] +000000007.0000\n\
+NC [+ 7         ] +000000007.0000\n\
+N  [12.50 DB    ] -000000012.5000\n\
+NC [12.50 DB    ] -000000012.5000\n\
+N  [12.50-      ] -000000012.5000\n\
+NC [12.50-      ] -000000012.5000\n\
+N  [1,234.56    ] +000001234.5600\n\
+NC [1,234.56    ] +000001234.5600\n\
+N  [$1,234.56   ] +000001234.5600\n\
+NC [$1,234.56   ] +000001234.5600\n\
+N  [-$12.34     ] -000000012.3400\n\
+NC [-$12.34     ] -000000012.3400\n\
+N  [$-12.34     ] -000000012.3400\n\
+NC [$-12.34     ] -000000012.3400\n\
+N  [1A3         ] +000000013.0000\n\
+NC [1A3         ] +000000013.0000\n\
+N  [            ] +000000000.0000\n\
+NC [            ] +000000000.0000\n\
+N  [-           ] +000000000.0000\n\
+NC [-           ] +000000000.0000\n\
+N  [.5          ] +000000000.5000\n\
+NC [.5          ] +000000000.5000\n\
+N  [5.          ] +000000005.0000\n\
+NC [5.          ] +000000005.0000\n\
+N  [  12        ] +000000012.0000\n\
+NC [  12        ] +000000012.0000\n\
+N  [0.004-      ] -000000000.0040\n\
+NC [0.004-      ] -000000000.0040\n\
+N  [12cr        ] -000000012.0000\n\
+NC [12cr        ] -000000012.0000\n\
+N  [1.2.3       ] +000000001.2300\n\
+NC [1.2.3       ] +000000001.2300\n\
+N  [99999999.99 ] +099999999.9900\n\
+NC [99999999.99 ] +099999999.9900\n\
+N  [-0          ] +000000000.0000\n\
+NC [-0          ] +000000000.0000\n\
+N  [1C          ] +000000001.0000\n\
+NC [1C          ] +000000001.0000\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+}
+
+/// The smallest statement budget that is not reported as exhausted must yield the complete
+/// result (no off-by-one), one less must be reported, and the flag must not stick when a
+/// context is reused for a later call.
+#[test]
+fn step_budget_boundary_is_exact_and_flag_resets() {
+    let dir = temp_dir("step-boundary");
+    let program = dir.join("SUMLOOP.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SUMLOOP.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I       PIC 9(3).
+       LINKAGE SECTION.
+       01  LK-SUM     PIC 9(6).
+       PROCEDURE DIVISION USING LK-SUM.
+       MAIN-PARA.
+           MOVE 0 TO LK-SUM
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 100
+               ADD WS-I TO LK-SUM
+           END-PERFORM
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate SUMLOOP failed");
+    assert_success(&verify_java(&out_dir, 3, false), "verify SUMLOOP failed");
+    let driver = r#"public class BudgetDriver {
+  static String run(int budget, ProgramContext ctx) {
+    ctx.maxSteps = budget;
+    byte[] sum = ctx.arg(0, "LK-SUM", 6);
+    new Stage0Program().execute(ctx);
+    return new String(sum, java.nio.charset.StandardCharsets.ISO_8859_1) + (ctx.stepBudgetExhausted ? "!" : "");
+  }
+  public static void main(String[] args) {
+    int minimal = -1;
+    for (int budget = 1; budget < 100000; budget++) {
+      if (!run(budget, new ProgramContext()).endsWith("!")) { minimal = budget; break; }
+    }
+    StringBuilder out = new StringBuilder();
+    out.append(run(minimal, new ProgramContext())).append('\n');
+    out.append(run(minimal - 1, new ProgramContext())).append('\n');
+    ProgramContext reused = new ProgramContext();
+    out.append(run(minimal - 1, reused)).append('\n');
+    out.append(run(minimal, reused)).append('\n');
+    System.out.print(out);
+  }
+}
+"#;
+    let test_dir = dir.join("driver");
+    fs::create_dir_all(&test_dir).unwrap();
+    let output = compile_and_run_driver(&test_dir, &out_dir, "BudgetDriver", driver);
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(
+        lines[0], "005050",
+        "minimal budget must complete the run: {output}"
+    );
+    assert!(
+        lines[1].ends_with('!'),
+        "one step less must be reported: {output}"
+    );
+    assert!(lines[2].ends_with('!'), "{output}");
+    assert_eq!(
+        lines[3], "005050",
+        "flag must reset on a reused context: {output}"
+    );
+}

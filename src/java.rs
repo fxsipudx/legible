@@ -2236,11 +2236,13 @@ impl<'a> Gen<'a> {
         cursor.pos += 1;
         match function.text.as_str() {
             "NUMVAL" | "NUMVAL-C" => {
-                if let Some(args) = take_parenthesized(cursor) {
-                    self.numeric_expr(&args)
+                // GnuCOBOL semantics on the argument's text (not a numeric read of it)
+                let value = if let Some(args) = take_parenthesized(cursor) {
+                    self.string_expr(&args)
                 } else {
-                    self.numeric_primary(cursor)
-                }
+                    self.string_primary(cursor)
+                };
+                format!("CobolRuntime.fnNumval({value})")
             }
             "LENGTH" => {
                 if let Some(reference) = parse_dataref(cursor) {
@@ -3354,6 +3356,8 @@ impl<'a> Gen<'a> {
         out.push_str("  }\n\n");
         out.push_str("  @Override\n  public void execute(ProgramContext ctx) {\n");
         out.push_str("    ExecState st = new ExecState(ctx);\n");
+        // the exhaustion flag describes this call only
+        out.push_str("    ctx.stepBudgetExhausted = false;\n");
         // COBOL keeps WORKING-STORAGE (and index values) for the life of the run unit:
         // initialise on the first CALL only, unless the program is IS INITIAL.
         if self.is_initial {
@@ -3362,9 +3366,13 @@ impl<'a> Gen<'a> {
         } else {
             out.push_str("    if (ctx.storage.isEmpty()) initStorage(st);\n");
         }
+        // LOCAL-STORAGE is fresh on every CALL
+        out.push_str("    initLocalStorage(st);\n");
         out.push_str("    initHostRegisters(st);\n");
+        // the budget allows maxSteps steps; exhaustion means a further step was attempted, so a
+        // call that finishes in exactly maxSteps steps is not flagged
         out.push_str(
-            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n    if (st.steps >= st.maxSteps) {\n      ctx.stepBudgetExhausted = true;\n      ctx.env.unhandled(\"Stage0Program.java\", 0, \"step budget of \" + st.maxSteps + \" exhausted; execution stopped early\");\n    }\n  }\n\n",
+            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n    if (st.steps > st.maxSteps) {\n      ctx.stepBudgetExhausted = true;\n      ctx.env.unhandled(\"Stage0Program.java\", 0, \"step budget of \" + st.maxSteps + \" exhausted; execution stopped early\");\n    }\n  }\n\n",
         );
         out.push_str("  private void performRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    if (startPc < 0 || endPc < startPc || startPc >= PROC_COUNT || st.performStack.size() >= 512) {\n");
@@ -3379,7 +3387,7 @@ impl<'a> Gen<'a> {
         out.push_str("  private void runRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    int pc = startPc;\n");
         out.push_str(
-            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < st.maxSteps) {\n",
+            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps <= st.maxSteps) {\n",
         );
         out.push_str("      if (pc == endPc + 1) break;\n");
         out.push_str("      int before = pc;\n");
@@ -3404,33 +3412,38 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// WORKING-STORAGE (`initStorage`, first CALL of the run unit) and LOCAL-STORAGE
+    /// (`initLocalStorage`, every CALL) are initialised separately.
     fn emit_init_storage(&mut self, out: &mut String) {
-        let mut all = Vec::new();
-        for root in self
-            .layout
-            .working_roots
-            .iter()
-            .chain(self.layout.local_roots.iter())
-            .copied()
-        {
-            collect_init_statements(self, root, &mut all);
+        let mut working = Vec::new();
+        for root in self.layout.working_roots.clone() {
+            collect_init_statements(self, root, &mut working);
         }
-        if all.is_empty() {
-            out.push_str(
-                "  private void initStorage(ExecState st) {
-  }
+        let mut local = Vec::new();
+        for root in self.layout.local_roots.clone() {
+            collect_init_statements(self, root, &mut local);
+        }
+        emit_init_method(out, "initStorage", "initChunk", &working);
+        emit_init_method(out, "initLocalStorage", "initLocalChunk", &local);
+    }
+}
 
-",
+fn emit_init_method(out: &mut String, method: &str, chunk_prefix: &str, all: &[String]) {
+    {
+        if all.is_empty() {
+            let _ = write!(
+                out,
+                "  private void {method}(ExecState st) {{
+  }}
+
+"
             );
             return;
         }
         let chunks: Vec<&[String]> = all.chunks(180).collect();
-        out.push_str(
-            "  private void initStorage(ExecState st) {
-",
-        );
+        let _ = writeln!(out, "  private void {method}(ExecState st) {{");
         for index in 0..chunks.len() {
-            let _ = writeln!(out, "    initChunk{index}(st);");
+            let _ = writeln!(out, "    {chunk_prefix}{index}(st);");
         }
         out.push_str(
             "  }
@@ -3438,7 +3451,7 @@ impl<'a> Gen<'a> {
 ",
         );
         for (index, chunk_statements) in chunks.iter().enumerate() {
-            let _ = writeln!(out, "  private void initChunk{index}(ExecState st) {{");
+            let _ = writeln!(out, "  private void {chunk_prefix}{index}(ExecState st) {{");
             for statement in chunk_statements.iter() {
                 let _ = writeln!(out, "    {statement}");
             }
@@ -3449,7 +3462,9 @@ impl<'a> Gen<'a> {
             );
         }
     }
+}
 
+impl<'a> Gen<'a> {
     fn emit_init_host_registers(&mut self, out: &mut String) {
         let mut statements = Vec::new();
         if let Some(eibcalen) = self.layout.resolve_lenient("EIBCALEN") {
@@ -3524,7 +3539,7 @@ impl<'a> Gen<'a> {
             self.emit_stmt(stmt, out, indent, next_pc);
             let _ = writeln!(
                 out,
-                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= st.maxSteps) return {next_pc};"
+                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps > st.maxSteps) return {next_pc};"
             );
         }
     }
@@ -4608,7 +4623,7 @@ impl<'a> Gen<'a> {
             };
             let count = self.int_expr(count_tokens);
             let var = self.next_temp("perfTimes");
-            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < st.maxSteps; {var}++) {{");
+            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps <= st.maxSteps; {var}++) {{");
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
             }
@@ -4647,11 +4662,11 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "{pad}int {guard} = 0;");
             let _ = writeln!(
                 out,
-                "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                "{pad}for (; !({cond}) && !st.stopped && st.steps <= st.maxSteps; {guard}++) {{"
             );
             let _ = writeln!(
                 out,
-                "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps + 1; break; }}"
             );
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
@@ -4680,11 +4695,11 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(out, "{pad}int {guard} = 0;");
                 let _ = writeln!(
                     out,
-                    "{pad}for (; !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                    "{pad}for (; !st.stopped && st.steps <= st.maxSteps; {guard}++) {{"
                 );
                 let _ = writeln!(
                     out,
-                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps + 1; break; }}"
                 );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
@@ -4695,11 +4710,11 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(out, "{pad}int {guard} = 0;");
                 let _ = writeln!(
                     out,
-                    "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                    "{pad}for (; !({cond}) && !st.stopped && st.steps <= st.maxSteps; {guard}++) {{"
                 );
                 let _ = writeln!(
                     out,
-                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps + 1; break; }}"
                 );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
@@ -6341,6 +6356,37 @@ public final class CobolRuntime {
     return BigDecimal.valueOf(i + 1);
   }
 
+  /**
+   * NUMVAL / NUMVAL-C as GnuCOBOL 3.2 evaluates them: digits are taken wherever they occur,
+   * the first '.' is the decimal point (later ones are ignored), the first '+' or '-' decides
+   * the sign (later ones are ignored), and CR or DB (either case) makes the value negative, even
+   * after a '+', and ends the scan; everything else is skipped.
+   */
+  public static BigDecimal fnNumval(String s) {
+    if (s == null) return BigDecimal.ZERO;
+    StringBuilder digits = new StringBuilder();
+    int scale = 0;
+    boolean point = false;
+    boolean signSeen = false;
+    boolean negative = false;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c >= '0' && c <= '9') { digits.append(c); if (point) scale++; }
+      else if (c == '.' && !point) point = true;
+      else if ((c == '-' || c == '+') && !signSeen) { signSeen = true; negative = c == '-'; }
+      else if (i + 1 < s.length()) {
+        String two = s.substring(i, i + 2).toUpperCase(java.util.Locale.ROOT);
+        if (two.equals("CR") || two.equals("DB")) {
+          negative = true;
+          break;
+        }
+      }
+    }
+    if (digits.length() == 0) return BigDecimal.ZERO;
+    BigDecimal value = new BigDecimal(new java.math.BigInteger(digits.toString()), scale);
+    return negative ? value.negate() : value;
+  }
+
   /** An intrinsic the translator does not implement: traced, value unknown (zero). */
   public static BigDecimal unhandledNumeric(HostEnv env, String file, int line, String text) {
     env.unhandled(file, line, text);
@@ -6576,6 +6622,7 @@ fn host_file_metadata_java(layout: &Layout) -> String {
     let mut field_digits = Vec::new();
     let mut field_scale = Vec::new();
     let mut field_signed = Vec::new();
+    let mut field_sign_mode = Vec::new();
     let mut field_pattern = Vec::new();
     let mut field_occurs = Vec::new();
     let mut field_stride = Vec::new();
@@ -6609,6 +6656,11 @@ fn host_file_metadata_java(layout: &Layout) -> String {
             );
             field_scale.push(pic.map(|pic| pic.scale).unwrap_or(0).to_string());
             field_signed.push(pic.map(|pic| pic.signed).unwrap_or(false).to_string());
+            field_sign_mode.push(
+                pic.map(|pic| u8::from(pic.sign_leading) | (u8::from(pic.sign_separate) << 1))
+                    .unwrap_or(0)
+                    .to_string(),
+            );
             field_pattern.push(
                 pic.and_then(|pic| pic.edited_pattern.as_deref())
                     .unwrap_or("")
@@ -6674,6 +6726,11 @@ fn host_file_metadata_java(layout: &Layout) -> String {
         out,
         "  private static final boolean[] FILE_F_SIGNED = {};",
         java_int_array(&field_signed)
+    );
+    let _ = writeln!(
+        out,
+        "  private static final int[] FILE_F_SIGN_MODE = {};",
+        java_int_array(&field_sign_mode)
     );
     let _ = writeln!(
         out,
@@ -6743,6 +6800,11 @@ public interface ProgramContract {
   void execute(ProgramContext ctx);
 }
 
+/**
+ * The state of one program within a run unit. Use one context per program: storage keys are
+ * the program's own data names, so two programs must not share a context. Reusing a context
+ * across calls of the same program models COBOL's persistent WORKING-STORAGE.
+ */
 final class ProgramContext {
   public final Map<String, byte[]> linkage = new LinkedHashMap<>();
   /** WORKING-STORAGE; reuse the context across calls to model one COBOL run unit. */
@@ -6895,7 +6957,7 @@ class HostEnv {
       BigDecimal value = BigDecimal.valueOf(signedMagnitude, Math.max(0, FILE_F_SCALE[field]));
       switch (FILE_F_USAGE[field]) {
         case 0:
-          CobolRuntime.writeDisplayDecimal(recordOut, off, FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], false, false, value, false);
+          CobolRuntime.writeDisplayDecimal(recordOut, off, FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], (FILE_F_SIGN_MODE[field] & 1) != 0, (FILE_F_SIGN_MODE[field] & 2) != 0, value, false);
           break;
         case 1:
           CobolRuntime.writeComp3(recordOut, off, FILE_F_LEN[field], FILE_F_DIGITS[field], FILE_F_SCALE[field], FILE_F_SIGNED[field], value, false);
@@ -7274,6 +7336,8 @@ fn emit_harness_java(
     let mut digits = Vec::new();
     let mut scales = Vec::new();
     let mut signed = Vec::new();
+    // sign mode per field: bit 0 SIGN LEADING, bit 1 SIGN SEPARATE
+    let mut sign_modes = Vec::new();
     let mut patterns = Vec::new();
     let mut occurs = Vec::new();
     let mut strides = Vec::new();
@@ -7307,6 +7371,11 @@ fn emit_harness_java(
         );
         scales.push(pic.map(|pic| pic.scale).unwrap_or(0).to_string());
         signed.push(pic.map(|pic| pic.signed).unwrap_or(false).to_string());
+        sign_modes.push(
+            pic.map(|pic| u8::from(pic.sign_leading) | (u8::from(pic.sign_separate) << 1))
+                .unwrap_or(0)
+                .to_string(),
+        );
         patterns.push(
             pic.and_then(|pic| pic.edited_pattern.as_deref())
                 .unwrap_or("")
@@ -7362,6 +7431,7 @@ fn emit_harness_java(
     let digits_packed = java_packed_expr(&digits.join(","));
     let scale_packed = java_packed_expr(&scales.join(","));
     let signed_packed = java_packed_expr(&signed.join(","));
+    let sign_mode_packed = java_packed_expr(&sign_modes.join(","));
     let pattern_packed = java_packed_words(&patterns);
     let occurs_packed = java_packed_expr(&occurs.join(","));
     let stride_packed = java_packed_expr(&strides.join(","));
@@ -7391,6 +7461,7 @@ public final class EquivalenceHarness {{
   private static final int[] F_DIGITS = ints({});
   private static final int[] F_SCALE = ints({});
   private static final boolean[] F_SIGNED = bools({});
+  private static final int[] F_SIGN_MODE = ints({});
   private static final String[] F_PATTERN = words({});
   private static final int[] F_OCCURS = ints({});
   private static final int[] F_STRIDE = ints({});
@@ -7572,7 +7643,7 @@ public final class EquivalenceHarness {{
       int off = base + occurrence * Math.max(1, F_STRIDE[field]);
       switch (F_USAGE[field]) {{
         case 0:
-          CobolRuntime.writeDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false, value, false);
+          CobolRuntime.writeDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], (F_SIGN_MODE[field] & 1) != 0, (F_SIGN_MODE[field] & 2) != 0, value, false);
           break;
         case 1:
           CobolRuntime.writeComp3(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field], value, false);
@@ -7664,6 +7735,7 @@ public final class EquivalenceHarness {{
         digits_packed,
         scale_packed,
         signed_packed,
+        sign_mode_packed,
         pattern_packed,
         occurs_packed,
         stride_packed,
