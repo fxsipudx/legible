@@ -1917,3 +1917,134 @@ fn run_unit_state_persists_across_calls_unless_is_initial() {
         );
     }
 }
+
+/// Intrinsic functions used by the core-banking, CardDemo and GenApp corpora. Expected values
+/// are GnuCOBOL 3.2 output; a differential run over 10,800 random inputs also matched cobc.
+/// An intrinsic the translator does not implement is reported, not silently replaced.
+#[test]
+fn intrinsics_match_cobc_and_unknown_intrinsics_are_reported() {
+    let dir = temp_dir("intrinsics");
+    let program = dir.join("INTRINS.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. INTRINS.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  A          PIC S9(5)V99 VALUE -52719.95.
+       01  B          PIC S9(5)V99 VALUE +47732.56.
+       01  D1         PIC 9(8) VALUE 20260930.
+       01  D2         PIC 9(8) VALUE 20230229.
+       01  T1         PIC X(12) VALUE '  -12.50 CR'.
+       01  T2         PIC X(12) VALUE '$1,234.56'.
+       01  T3         PIC X(12) VALUE '1C'.
+       01  R          PIC S9(8)V99 SIGN LEADING SEPARATE.
+       01  N          PIC S9(8) SIGN LEADING SEPARATE.
+       01  S          PIC X(20).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           COMPUTE R = FUNCTION MOD(A, B)
+           DISPLAY 'MOD=' R
+           COMPUTE R = FUNCTION REM(A B)
+           DISPLAY 'REM=' R
+           COMPUTE N = FUNCTION INTEGER(A)
+           DISPLAY 'INT=' N
+           COMPUTE N = FUNCTION INTEGER-PART(A)
+           DISPLAY 'IPT=' N
+           COMPUTE N = FUNCTION INTEGER-OF-DATE(D1)
+           DISPLAY 'IOD=' N
+           COMPUTE N = FUNCTION DATE-OF-INTEGER(N + 15)
+           DISPLAY 'DOI=' N
+           COMPUTE N = FUNCTION TEST-DATE-YYYYMMDD(D2)
+           DISPLAY 'TDY=' N
+           IF FUNCTION TEST-DATE-YYYYMMDD(D1) = 0
+               DISPLAY 'VALID'
+           END-IF
+           COMPUTE N = FUNCTION TEST-NUMVAL(T1)
+           DISPLAY 'TNV1=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL(T2)
+           DISPLAY 'TNV2=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL-C(T2)
+           DISPLAY 'TNC2=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL(T3)
+           DISPLAY 'TNV3=' N
+           MOVE SPACES TO S
+           STRING '<' FUNCTION TRIM(T1) '>' DELIMITED BY SIZE INTO S
+           DISPLAY 'STR=' S '|'
+           DISPLAY 'DSP=' FUNCTION TRIM(T2) '|'
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate INTRINS failed");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("unhandled=0"),
+        "all intrinsics in INTRINS are implemented"
+    );
+    assert_success(&verify_java(&out_dir, 10, false), "verify INTRINS failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "MOD=+00042745.17\nREM=-00004987.39\nINT=-00052720\nIPT=-00052719\n\
+IOD=+00155501\nDOI=+20261015\nTDY=+00000003\nVALID\nTNV1=+00000010\nTNV2=+00000001\n\
+TNC2=+00000000\nTNV3=+00000003\nSTR=<-12.50 CR>         |\nDSP=$1,234.56|\n";
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, expected);
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("intrins-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile INTRINS failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native INTRINS failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+
+    // RANDOM has no deterministic equivalent: it must be reported, not replaced by zero.
+    let unknown = dir.join("UNKNOWNF.cbl");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNKNOWNF.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  R          PIC 9V9(4).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           COMPUTE R = FUNCTION RANDOM(7)
+           DISPLAY R
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unknown-out");
+    let output = translate(&unknown, &unknown_out);
+    assert_success(&output, "translate UNKNOWNF failed");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("unhandled=1"),
+        "FUNCTION RANDOM must be reported as unhandled: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stage0 = fs::read_to_string(unknown_out.join("Stage0Program.java")).unwrap();
+    assert!(stage0.contains("CobolRuntime.unhandledNumeric(st.ctx.env"));
+    assert!(stage0.contains("FUNCTION RANDOM(7)"));
+}

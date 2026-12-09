@@ -1611,6 +1611,70 @@ fn split_paren_parts(tokens: &[Token]) -> ParenParts {
     }
 }
 
+/// Result category of an intrinsic function: `Some(true)` numeric, `Some(false)` alphanumeric,
+/// `None` unknown to the translator.
+fn intrinsic_is_numeric(name: &str) -> Option<bool> {
+    match name {
+        "NUMVAL" | "NUMVAL-C" | "LENGTH" | "BYTE-LENGTH" | "MOD" | "REM" | "INTEGER"
+        | "INTEGER-PART" | "INTEGER-OF-DATE" | "DATE-OF-INTEGER" | "TEST-DATE-YYYYMMDD"
+        | "TEST-NUMVAL" | "TEST-NUMVAL-C" | "RANDOM" | "ABS" | "MAX" | "MIN" | "ORD" | "SQRT"
+        | "INTEGER-OF-DAY" | "DAY-OF-INTEGER" | "ANNUITY" | "PRESENT-VALUE" | "SUM" | "MEAN"
+        | "MEDIAN" | "RANGE" | "FACTORIAL" | "LOG" | "LOG10" | "EXP" | "SIN" | "COS" | "TAN" => {
+            Some(true)
+        }
+        "CURRENT-DATE" | "WHEN-COMPILED" | "UPPER-CASE" | "LOWER-CASE" | "TRIM" | "REVERSE"
+        | "CHAR" | "CONCATENATE" | "SUBSTITUTE" | "SUBSTITUTE-CASE" | "HEX-OF" => Some(false),
+        _ => None,
+    }
+}
+
+/// Splits intrinsic arguments: on top-level commas, otherwise at operand boundaries
+/// (`MOD(A B)`), keeping arithmetic expressions, subscripts and qualifiers together.
+fn split_function_args(tokens: &[Token]) -> Vec<Vec<Token>> {
+    let is_op = |text: &str| matches!(text, "+" | "-" | "*" | "/" | "**");
+    let has_comma = {
+        let mut depth = 0i32;
+        tokens.iter().any(|token| {
+            match token.text.as_str() {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && token.text == ","
+        })
+    };
+    let mut args: Vec<Vec<Token>> = Vec::new();
+    let mut current: Vec<Token> = Vec::new();
+    let mut depth = 0i32;
+    for (i, token) in tokens.iter().enumerate() {
+        let text = token.text.as_str();
+        if depth == 0 && has_comma && text == "," {
+            args.push(std::mem::take(&mut current));
+            continue;
+        }
+        if depth == 0 && !has_comma && !current.is_empty() {
+            let prev = tokens[i - 1].text.as_str();
+            let boundary = !is_op(prev)
+                && !is_op(text)
+                && !matches!(prev, "(" | "OF" | "IN" | "FUNCTION")
+                && !matches!(text, "(" | ")" | "OF" | "IN");
+            if boundary {
+                args.push(std::mem::take(&mut current));
+            }
+        }
+        match text {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        current.push(*token);
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
 fn take_parenthesized(cursor: &mut RefCursor<'_>) -> Option<Vec<Token>> {
     if !cursor.at("(") {
         return None;
@@ -2190,8 +2254,88 @@ impl<'a> Gen<'a> {
                 let value = self.string_primary(cursor);
                 format!("CobolRuntime.numericFromAlpha({})", value)
             }
-            _ => "java.math.BigDecimal.ZERO".into(),
+            name @ ("MOD" | "REM" | "INTEGER" | "INTEGER-PART" | "INTEGER-OF-DATE"
+            | "DATE-OF-INTEGER" | "TEST-DATE-YYYYMMDD" | "TEST-NUMVAL"
+            | "TEST-NUMVAL-C" | "BYTE-LENGTH") => {
+                let raw = take_parenthesized(cursor).unwrap_or_default();
+                let args = split_function_args(&raw);
+                let arity = match name {
+                    "MOD" | "REM" => 2,
+                    _ => 1,
+                };
+                if args.len() != arity {
+                    return self.unhandled_function_numeric(&function, &raw);
+                }
+                match name {
+                    "TEST-NUMVAL" | "TEST-NUMVAL-C" => {
+                        let value = self.string_expr(&args[0]);
+                        format!(
+                            "CobolRuntime.fnTestNumval({}, {})",
+                            value,
+                            name == "TEST-NUMVAL-C"
+                        )
+                    }
+                    "BYTE-LENGTH" => {
+                        let mut inner = RefCursor::new(&args[0]);
+                        if args[0].len() == 1 && args[0][0].kind == TokenKind::StringLit {
+                            return format!(
+                                "java.math.BigDecimal.valueOf({})",
+                                args[0][0].text.chars().count()
+                            );
+                        }
+                        match parse_dataref(&mut inner).and_then(|r| self.resolve_access(&r)) {
+                            Some(access) => {
+                                format!("java.math.BigDecimal.valueOf({})", access.len)
+                            }
+                            None => self.unhandled_function_numeric(&function, &raw),
+                        }
+                    }
+                    _ => {
+                        let values = args
+                            .iter()
+                            .map(|arg| self.numeric_expr(arg))
+                            .collect::<Vec<_>>();
+                        let method = match name {
+                            "MOD" => "fnMod",
+                            "REM" => "fnRem",
+                            "INTEGER" => "fnInteger",
+                            "INTEGER-PART" => "fnIntegerPart",
+                            "INTEGER-OF-DATE" => "fnIntegerOfDate",
+                            "DATE-OF-INTEGER" => "fnDateOfInteger",
+                            _ => "fnTestDateYyyymmdd",
+                        };
+                        format!("CobolRuntime.{method}({})", values.join(", "))
+                    }
+                }
+            }
+            _ => {
+                let raw = take_parenthesized(cursor).unwrap_or_default();
+                self.unhandled_function_numeric(&function, &raw)
+            }
         }
+    }
+
+    /// Records an intrinsic the translator does not implement, so `translate` reports it and
+    /// the run trace shows it, instead of silently substituting a value.
+    fn note_unhandled_function(&mut self, function: &Token, args: &[Token]) -> String {
+        let file = self.token_file(function);
+        let text = format!("FUNCTION {}({})", function.text, render_tokens(args));
+        self.unhandled.push(UnhandledStatement {
+            file: file.clone(),
+            line: function.line as usize,
+            text: text.clone(),
+        });
+        format!(
+            "{}, {}, {}",
+            java_string(&file),
+            function.line,
+            java_string(&text)
+        )
+    }
+
+    fn unhandled_function_numeric(&mut self, function: &Token, args: &[Token]) -> String {
+        let site = self.note_unhandled_function(function, args);
+        format!("CobolRuntime.unhandledNumeric(st.ctx.env, {site})")
     }
 
     fn string_expr(&mut self, tokens: &[Token]) -> String {
@@ -2250,6 +2394,7 @@ impl<'a> Gen<'a> {
                 }
                 "FUNCTION" => {
                     cursor.pos += 1;
+                    let name_pos = cursor.pos;
                     let function = cursor.peek().copied().unwrap_or(token);
                     cursor.pos += 1;
                     let args = take_parenthesized(cursor);
@@ -2294,12 +2439,23 @@ impl<'a> Gen<'a> {
                                 _ => format!("({}).trim()", inner),
                             }
                         }
+                        name if intrinsic_is_numeric(name) == Some(true) => {
+                            // numeric intrinsic in an alphanumeric context: evaluate, then
+                            // use its plain decimal text
+                            let tokens = cursor.tokens;
+                            let mut sub = RefCursor::new(&tokens[name_pos..cursor.pos]);
+                            let value = self.numeric_function(&mut sub);
+                            format!("({}).toPlainString()", value)
+                        }
                         _ => {
-                            if let Some(args) = args {
+                            let raw = args.clone().unwrap_or_default();
+                            let site = self.note_unhandled_function(&function, &raw);
+                            let value = if let Some(args) = args {
                                 self.string_expr(&args)
                             } else {
                                 self.string_primary(cursor)
-                            }
+                            };
+                            format!("CobolRuntime.unhandledAlpha(st.ctx.env, {site}, {value})")
                         }
                     }
                 }
@@ -2385,6 +2541,12 @@ impl<'a> Gen<'a> {
             TokenKind::Word => {
                 if matches!(first.text.as_str(), "ZERO" | "ZEROS" | "ZEROES") {
                     return true;
+                }
+                if first.text == "FUNCTION" {
+                    return tokens
+                        .get(1)
+                        .and_then(|name| intrinsic_is_numeric(&name.text))
+                        .unwrap_or(false);
                 }
                 if matches!(
                     first.text.as_str(),
@@ -5445,6 +5607,10 @@ fn split_display_operands(tokens: &[Token]) -> Vec<Vec<Token>> {
         }
         let start = pos;
         pos += 1;
+        // `FUNCTION name(args)` is one operand: keep the function name with its keyword
+        if tokens[start].text == "FUNCTION" && pos < tokens.len() {
+            pos += 1;
+        }
         if matches!(tokens[start].kind, TokenKind::Word | TokenKind::Number) {
             while pos < tokens.len() {
                 if matches!(tokens[pos].text.as_str(), "OF" | "IN") && pos + 1 < tokens.len() {
@@ -5885,6 +6051,108 @@ public final class CobolRuntime {
       }
     }
     writeAlpha(memory, off, pattern.length(), out.toString());
+  }
+
+  // ---- Intrinsic functions (GnuCOBOL 3.2 semantics) ----
+  private static final java.time.LocalDate INTRINSIC_EPOCH = java.time.LocalDate.of(1600, 12, 31);
+
+  public static BigDecimal fnMod(BigDecimal a, BigDecimal b) {
+    if (b.signum() == 0) return BigDecimal.ZERO;
+    return a.subtract(b.multiply(a.divide(b, 0, RoundingMode.FLOOR)));
+  }
+
+  public static BigDecimal fnRem(BigDecimal a, BigDecimal b) {
+    if (b.signum() == 0) return BigDecimal.ZERO;
+    return a.subtract(b.multiply(a.divide(b, 0, RoundingMode.DOWN)));
+  }
+
+  public static BigDecimal fnInteger(BigDecimal x) { return x.setScale(0, RoundingMode.FLOOR); }
+
+  public static BigDecimal fnIntegerPart(BigDecimal x) { return x.setScale(0, RoundingMode.DOWN); }
+
+  /** TEST-DATE-YYYYMMDD: 0 valid, 1 bad year (1601-9999), 2 bad month, 3 bad day. */
+  private static int testDate(BigDecimal value) {
+    long v = value.setScale(0, RoundingMode.DOWN).longValue();
+    int y = (int) (v / 10000), m = (int) (v / 100 % 100), d = (int) (v % 100);
+    if (v < 0 || y < 1601 || y > 9999) return 1;
+    if (m < 1 || m > 12) return 2;
+    if (d < 1 || d > java.time.YearMonth.of(y, m).lengthOfMonth()) return 3;
+    return 0;
+  }
+
+  public static BigDecimal fnTestDateYyyymmdd(BigDecimal value) { return BigDecimal.valueOf(testDate(value)); }
+
+  /** INTEGER-OF-DATE: days since 1600-12-31; 0 for an invalid date. */
+  public static BigDecimal fnIntegerOfDate(BigDecimal value) {
+    if (testDate(value) != 0) return BigDecimal.ZERO;
+    long v = value.setScale(0, RoundingMode.DOWN).longValue();
+    java.time.LocalDate date = java.time.LocalDate.of((int) (v / 10000), (int) (v / 100 % 100), (int) (v % 100));
+    return BigDecimal.valueOf(date.toEpochDay() - INTRINSIC_EPOCH.toEpochDay());
+  }
+
+  /** DATE-OF-INTEGER: YYYYMMDD for day 1 (1601-01-01) .. 3067671 (9999-12-31); 0 otherwise. */
+  public static BigDecimal fnDateOfInteger(BigDecimal value) {
+    long n = value.setScale(0, RoundingMode.DOWN).longValue();
+    if (n < 1 || n > 3067671) return BigDecimal.ZERO;
+    java.time.LocalDate date = INTRINSIC_EPOCH.plusDays(n);
+    return BigDecimal.valueOf(date.getYear() * 10000L + date.getMonthValue() * 100L + date.getDayOfMonth());
+  }
+
+  /**
+   * TEST-NUMVAL / TEST-NUMVAL-C: 0 when the text is a valid NUMVAL(-C) argument, otherwise the
+   * 1-based position of the first invalid character, or length + 1 when no digit was found.
+   */
+  public static BigDecimal fnTestNumval(String s, boolean currency) {
+    int n = s.length();
+    int i = 0;
+    while (i < n && s.charAt(i) == ' ') i++;
+    // leading section: spaces, at most one sign and (NUMVAL-C) currency symbols, in any order
+    boolean leadSign = false;
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c == ' ') i++;
+      else if ((c == '+' || c == '-') && !leadSign) { leadSign = true; i++; }
+      else if (currency && c == '$') i++;
+      else break;
+    }
+    boolean digits = false;
+    boolean dot = false;
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c >= '0' && c <= '9') { digits = true; i++; }
+      else if (c == '.' && !dot) { dot = true; i++; }
+      else if (currency && c == ',' && !dot && digits) {
+        // a grouping comma may not be followed directly by another comma or the decimal point
+        if (i + 1 < n && (s.charAt(i + 1) == ',' || s.charAt(i + 1) == '.')) return BigDecimal.valueOf(i + 2);
+        i++;
+      }
+      else break;
+    }
+    if (!digits) return BigDecimal.valueOf(i < n ? i + 1 : n + 1);
+    while (i < n && s.charAt(i) == ' ') i++;
+    if (i == n) return BigDecimal.ZERO;
+    if (!leadSign) {
+      char c = s.charAt(i);
+      if (c == '+' || c == '-') i++;
+      else if (s.startsWith("CR", i) || s.startsWith("DB", i)) i += 2;
+      else if (c == 'C' || c == 'D') return BigDecimal.valueOf(i + 2);
+      else return BigDecimal.valueOf(i + 1);
+      while (i < n && s.charAt(i) == ' ') i++;
+      if (i == n) return BigDecimal.ZERO;
+    }
+    return BigDecimal.valueOf(i + 1);
+  }
+
+  /** An intrinsic the translator does not implement: traced, value unknown (zero). */
+  public static BigDecimal unhandledNumeric(HostEnv env, String file, int line, String text) {
+    env.unhandled(file, line, text);
+    return BigDecimal.ZERO;
+  }
+
+  /** An alphanumeric intrinsic the translator does not implement: traced, argument passed through. */
+  public static String unhandledAlpha(HostEnv env, String file, int line, String text, String value) {
+    env.unhandled(file, line, text);
+    return value;
   }
 
   public static BigDecimal numericFromAlpha(String value) {

@@ -427,9 +427,26 @@ Regression test `run_unit_state_persists_across_calls_unless_is_initial` (`tests
 
 `bench/compositional/persist-storage.pl` is removed; the sequential cage now relies on the translator and only adds `SEQUENCE=K` (which carries storage and index values between calls). Re-judging representative rows with the native fix reproduced the committed results exactly (CTRRULE `000`, `003`, `019`, `022`, `131`, `139`; GLDERIVE domain run `000`, `052`, `063`, `064`, `097`).
 
-Still unfixed in the translator: unsupported intrinsics (`TEST-DATE-YYYYMMDD`, `INTEGER-OF-DATE`, `DATE-OF-INTEGER`, `MOD`, `TEST-NUMVAL` and others) silently become `0` or their argument while `translate` reports `unhandled=0`.
+### Intrinsic functions fixed in the translator
 
-Next: apply the domain contract to CTRRULE (dates and amounts are hand-picked there), and fix the intrinsics, or at minimum report them as unhandled.
+Previously only `NUMVAL`, `NUMVAL-C`, `LENGTH`, `CURRENT-DATE`, `WHEN-COMPILED`, `UPPER-CASE`, `LOWER-CASE` and `TRIM` were implemented; any other intrinsic silently became `0` (numeric context) or its raw argument (alphanumeric context), and conditions such as `IF FUNCTION TEST-DATE-YYYYMMDD(X) NOT = 0` were compiled as alphanumeric comparisons. Now:
+
+- Implemented with GnuCOBOL 3.2 semantics: `MOD`, `REM`, `INTEGER`, `INTEGER-PART`, `INTEGER-OF-DATE`, `DATE-OF-INTEGER`, `TEST-DATE-YYYYMMDD`, `TEST-NUMVAL`, `TEST-NUMVAL-C`, `BYTE-LENGTH`. Arguments split on commas or at operand boundaries (`MOD(A B)`).
+- Operand classification knows each intrinsic's result type, so numeric intrinsics compare numerically.
+- Any intrinsic the translator does not implement is recorded as unhandled (`translate` reports it, `manifest.json` lists it) and traced at run time, instead of silently substituting a value.
+- `STRING` and `DISPLAY` operands keep `FUNCTION name(args)` together. Before, `STRING CUST-ID ' ' FUNCTION TRIM(CUST-LAST-NAME) ...` (core-banking `ACCTINQ` and 42 similar sites) wrote the literal text `TRIM` instead of the trimmed name; the new unhandled reporting is what surfaced it.
+
+Verification: a differential program applying every new intrinsic to file records matched native cobc on all 2,800 lines of the sample used while writing the `TEST-NUMVAL` rules, then on all 8,000 lines of an independent sample (1,000 arithmetic, 1,500 dates, 500 day numbers, 5,000 numeric strings) with no further changes. Stage-0 `DATEUTIL` now matches cobc on the 13 edge-case vectors where it previously called every date invalid. Test `intrinsics_match_cobc_and_unknown_intrinsics_are_reported` pins cobc-derived values and checks that `FUNCTION RANDOM` is reported. All 40 tests pass; `verify-java` still passes on CardDemo 44/44 and GenApp 31/31.
+
+Remaining reported (not silent) intrinsic sites: core-banking 0, CardDemo 0, GenApp 1 (`RANDOM`, no deterministic equivalent), ORCA 20 (`BYTE-LENGTH` with arguments the translator cannot resolve, `CONCATENATE`, `SUBSTITUTE`, and one `TRIM` in numeric context).
+
+Found while testing and not yet fixed:
+
+- Floating-sign edited pictures render wrongly: `PIC -(7)9.99` emits literal `(` characters, and `PIC --------9.99` keeps only the last integer digit.
+- Stage-0 stops silently at `MAX_STEPS = 25000` with return code 0, so a long batch run can truncate without any signal.
+- `STRING` compiles only the sources before the first `DELIMITED` phrase.
+
+Next: the edited-picture and step-limit bugs (both silent wrong output), then the domain contract for CTRRULE.
 
 ## What pure determinism already covers
 
