@@ -1,0 +1,6 @@
+# PAYLIMIT domain by field name (resolved against manifest.json by derive-domain.pl)
+PLM-PAY-TYPE	88	X
+PLM-SEGMENT	customers.psv:SEGMENT@sort	ZZ
+PLM-ACCT-OPEN-DATE	accounts.psv:OPEN@sort	20261399
+PLM-BUSINESS-DATE	values:20260930|20261001	00000000
+PLM-BENE-COUNTRY	blank;payments.psv:BENECTRY@sort	Z9

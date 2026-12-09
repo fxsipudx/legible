@@ -8048,9 +8048,26 @@ fn emit_manifest(
             .as_ref()
             .map(|value| format!("\"{}\"", json_escape(value)))
             .unwrap_or_else(|| "null".into());
+        // literal values of the item's 88-level conditions (both ends of a THRU range), so
+        // tools can derive valid input domains without re-parsing the source
+        let condition_values = layout
+            .conditions
+            .iter()
+            .filter(|condition| condition.item_index == index)
+            .flat_map(|condition| condition.values.iter())
+            .flat_map(|value| std::iter::once(&value.low).chain(value.high.iter()))
+            .filter_map(|literal| match literal {
+                LiteralValue::String(text) | LiteralValue::Number(text) => Some(text.clone()),
+                LiteralValue::Spaces => Some(" ".to_string()),
+                LiteralValue::Zeros => Some("0".to_string()),
+                _ => None,
+            })
+            .map(|text| format!("\"{}\"", json_escape(&text)))
+            .collect::<Vec<_>>()
+            .join(",");
         let _ = write!(
             out,
-            "{{\"name\":\"{}\",\"level\":{},\"section\":\"{}\",\"parent\":{},\"pic\":{},\"usage\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"element_byte_length\":{},\"occurs\":{},\"min_occurs\":{},\"stride\":{},\"redefines\":{},\"depending_on\":{}}}",
+            "{{\"name\":\"{}\",\"level\":{},\"section\":\"{}\",\"parent\":{},\"pic\":{},\"usage\":\"{}\",\"byte_offset\":{},\"byte_length\":{},\"element_byte_length\":{},\"occurs\":{},\"min_occurs\":{},\"stride\":{},\"redefines\":{},\"depending_on\":{},\"condition_values\":[{}]}}",
             json_escape(&item.qualified_name(layout)),
             item.level,
             item.section.as_str(),
@@ -8066,7 +8083,8 @@ fn emit_manifest(
                 .unwrap_or_else(|| "null".into()),
             item.stride,
             redefines,
-            depending_on
+            depending_on,
+            condition_values
         );
     }
     out.push_str("],\"linkage_params\":[");

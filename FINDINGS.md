@@ -573,7 +573,19 @@ Corrections to this document: the GLDERIVE domain run's isolated cage caught 35 
 
 Not changed, and why: `CobolRuntime.CMPLOG` is a static, unsynchronised list, which is safe because the harness runs single-threaded and only one oracle probe logs at a time; comparison site ids share the generator's temporary-name counter, so they are unique but not contiguous, which is all the search needs.
 
-Open points from the review, not yet done: the module configurations still name fields by byte offset and seed-file column number, which `layout.rs` could derive by field name; the compositional contracts live in Perl patches rather than in `legible verify-java` itself (so `--black-box` does not get them); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline.
+Open points from the review, not yet done: the compositional contracts live in Perl patches rather than in `legible verify-java` itself (so `--black-box` does not get them); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline. (The third point, hand-counted byte offsets, is addressed below.)
+
+### Contracts configured by field name
+
+The review's point that the "automatic" configuration still relied on hand-counted byte offsets (`0:8`, `36`, `62`, …), seed-file column numbers (`cut -d'|' -f26`) and a hand-computed record length (`RECORD_LEN=2624`) was correct. Those are now derived:
+
+- `manifest.json` lists each data item's 88-level values (`condition_values`, both ends of a `THRU` range; `src/java.rs`, test `manifest_lists_88_level_condition_values`), alongside the offsets, lengths, PICs and `OCCURS` strides it already carried.
+- `derive-domain.pl` resolves a spec written by data name (`modules/PAYLIMIT.domain`, `GLDERIVE.domain`, `CTRRULE-generic.domain`) against the manifest. Sources are the field's own 88-levels, another copybook's 88-levels, seed-file columns by header name, copybook `VALUE` tables, or literals; `FIELD(1-4)` repeats a group over table occurrences; field widths, padding and offsets come from the layout. The recorded prefix is `RECORD_THROUGH=<field>` instead of a byte count.
+- The module configs contain no byte offsets or column numbers.
+
+Equivalence with the hand-written versions: the derived domains for all three modules are identical to the committed `domain.txt` files (5, 5 and 8 field groups); running `setup.sh` with the by-name configs reproduces the committed `recorded.txt` for PAYLIMIT and CTRRULE byte for byte and, for GLDERIVE, the same 170 calls in the same order (the committed file predates hex recording and stores text); and re-judged rows (control plus two or three mutants per module) match the committed results.
+
+What still needs a person: choosing which reference source supplies a field (for example that `PLM-SEGMENT` comes from the `SEGMENT` column of `customers.psv`), the business dates, and explicit invalid values where the defaults (`auto`: a value outside the domain) are not wanted.
 
 ## What pure determinism already covers
 

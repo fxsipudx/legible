@@ -2632,3 +2632,39 @@ fn step_budget_boundary_is_exact_and_flag_resets() {
         "flag must reset on a reused context: {output}"
     );
 }
+
+/// manifest.json lists each item's 88-level values (both ends of a THRU range), so tools can
+/// derive valid input domains by field name without re-parsing the COBOL source.
+#[test]
+fn manifest_lists_88_level_condition_values() {
+    let dir = temp_dir("manifest-88");
+    let program = dir.join("COND88.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. COND88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-SCORE      PIC 9(3) VALUE 0.
+           88  WS-LOW            VALUE 0 THRU 49.
+           88  WS-HIGH           VALUE 90 THRU 100.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-TYPE   PIC X.
+               88  LK-BOOK       VALUE 'B'.
+               88  LK-ANY-ACH    VALUE 'A' 'S'.
+           05  LK-NAME   PIC X(5).
+       PROCEDURE DIVISION USING LK-PARMS.
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate COND88 failed");
+    let manifest = fs::read_to_string(out_dir.join("manifest.json")).unwrap();
+    assert!(manifest_object(&manifest, "LK-TYPE OF LK-PARMS")
+        .contains("\"condition_values\":[\"B\",\"A\",\"S\"]"));
+    assert!(manifest_object(&manifest, "WS-SCORE")
+        .contains("\"condition_values\":[\"0\",\"49\",\"90\",\"100\"]"));
+    assert!(manifest_object(&manifest, "LK-NAME OF LK-PARMS").contains("\"condition_values\":[]"));
+}

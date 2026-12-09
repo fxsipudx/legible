@@ -1,0 +1,6 @@
+# CTRRULE domain by field name
+CTP-BUSINESS-DATE	values:20260930|20261001	00000000
+CTP-CUST-TYPE	customers.psv:TYPE@sort	X
+CTP-CTR-EXEMPT-FLAG	customers.psv:CTREXEMPT@sort	X
+CTP-MSB-FLAG	customers.psv:MSB@sort	X
+CTP-ITEM-DR-CR(1-4)	cpy88:TRANREC.cpy:TRAN-DR-CR@sort	X

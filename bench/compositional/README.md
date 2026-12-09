@@ -34,6 +34,7 @@ The module under test is a parameter: `MODULE=CTRRULE` (default), `MODULE=GLDERI
 - `patch-boundary-contract.pl` — boundary contract (`BOUNDARY_CONTRACT=1`): runs the oracle once with `CobolRuntime.CMPLOG` on and sets one numeric input to a logged comparison operand, exactly or one unit either side
 - `patch-search-contract.pl` — branch-distance search (`SEARCH_CONTRACT=1`): in 5% of runs, hill-climb scalar numeric inputs so the operands of one logged comparison site meet, reaching boundaries that depend on several inputs
 - `field-state-check.sh` — checks the sequential cage sees Java instance state: a leaky field candidate must be caught, a harmless one must pass
+- `derive-domain.pl` — resolves a by-name domain spec (`modules/<CONF>.domain`) and the recorded prefix (`RECORD_THROUGH=<field>`) against Legible's `manifest.json`; module configs contain no byte offsets or seed-file column numbers
 - `common.sh`, `modules/` — shared helpers and per-module configuration
 - `XCALL.cbl` — two sequential CALLs to CTRRULE in one run unit; shows cross-call WORKING-STORAGE state
 - `XGLD.cbl` — two override-GL lookups in one run unit; shows serial `SEARCH` continuing from a persisted index

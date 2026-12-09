@@ -3,7 +3,7 @@
 #   cage-mock/       isolated cage: stock HostEnv mock, stock fuzzer
 #   cage-coupled/    coupled cage: module's upstream contract (+ FaithfulDateutil if CALLEE=DATEUTIL)
 #   cage-sequential/ coupled cage + SEQUENCE mode + persistent WORKING-STORAGE oracle
-#   recorded.txt     (RECORD_LEN modules) parameter blocks recorded at the module boundary in a real EOD
+#   recorded.txt     (RECORD_THROUGH / RECORD_LEN modules) parameter blocks recorded at the module boundary in a real EOD
 #   muts/            mechanical mutants (+ index.tsv), 000 = unmutated control
 #   snap-base/       logical snapshot of a baseline EOD run (one file per section)
 # Requires: release binary, ISAM-capable GnuCOBOL (cobc --info: indexed file handler != disabled),
@@ -13,6 +13,15 @@ set -euo pipefail
 mkdir -p "$OUT"
 
 (cd "$CB" && make build >/dev/null)
+
+# Translate first: the manifest's layout drives the record length and the domain contract.
+T="$OUT/translate"; rm -rf "${T:?}"
+"$ROOT/target/release/legible" translate "$MODULE_SRC" --to java --out-dir "$T" \
+  --copy-path "$CB/src/copybooks" --source-format fixed
+if [ -n "${RECORD_THROUGH:-}" ]; then
+  # record the linkage prefix up to and including RECORD_THROUGH, resolved by name
+  RECORD_LEN=$(perl "$HERE/derive-domain.pl" --record-end "$T/manifest.json" "$RECORD_THROUGH")
+fi
 
 if [ -n "$RECORD_LEN" ]; then
   # Record the module's real inputs: a tracing build DISPLAYs the first RECORD_LEN linkage bytes
@@ -27,14 +36,16 @@ if [ -n "$RECORD_LEN" ]; then
   echo "recorded $(wc -l < "$OUT/recorded.txt" | tr -d ' ') calls ($(sort -u "$OUT/recorded.txt" | wc -l | tr -d ' ') distinct) at the $MODULE boundary" >&2
 fi
 
-if [ -n "${DOMAIN:-}" ]; then
+if [ -n "${DOMAIN_SPEC:-}" ]; then
+  # field groups named in modules/<CONF>.domain, resolved against the manifest
+  perl "$HERE/derive-domain.pl" "$T/manifest.json" "$HERE/$DOMAIN_SPEC" "$CB" > "$OUT/domain.txt"
+elif [ -n "${DOMAIN:-}" ]; then
   domain_spec > "$OUT/domain.txt"
+fi
+if [ -s "$OUT/domain.txt" ]; then
   echo "domain contract: $(grep -vc '^#' "$OUT/domain.txt") field groups from reference data" >&2
 fi
 
-T="$OUT/translate"; rm -rf "${T:?}"
-"$ROOT/target/release/legible" translate "$MODULE_SRC" --to java --out-dir "$T" \
-  --copy-path "$CB/src/copybooks" --source-format fixed
 for c in mock coupled; do
   d="$OUT/cage-$c"; rm -rf "${d:?}"; mkdir -p "$d"
   cp "$T"/*.java "$T/manifest.json" "$d"/
