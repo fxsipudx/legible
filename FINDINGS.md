@@ -535,7 +535,25 @@ PAYLIMIT re-run with the revised recorded contract and recorded + domain + bound
 
 The 10 sequential-cage survivors are 4 equivalent mutants (`CTRRULE 061, 079, 155`, `PAYLIMIT 020`), 4 that need more than the 2,000-run budget (`CTRRULE 114–120`), and 2 whose boundary is a function of several inputs (`PAYLIMIT 001`, age from two dates; `PAYLIMIT 082`, computed limit against a cap).
 
-Next: multi-input boundaries (solving for an input that places a computed value on a logged operand), and a budget that scales with the input space rather than a fixed 2,000 runs.
+### Multi-input boundaries: branch-distance search
+
+Correction to the survivor list above: `PAYLIMIT 082` is equivalent, not a multi-input boundary. It changes `IF PLM-TXN-LIMIT > WS-NEW-ACCT-ACH-LIMIT MOVE WS-NEW-ACCT-ACH-LIMIT TO PLM-TXN-LIMIT` to `>=`; when the two are equal the mutant moves 2,500 into a field that already holds 2,500, so no input distinguishes them. That leaves `PAYLIMIT 001` as the one genuine multi-input boundary: the account age is computed by `DATEUTIL` from two input dates and must equal exactly 30.
+
+Search-based test generation handles this with branch distance:
+
+- Each emitted numeric comparison now carries a site id (`CobolRuntime.cmp(site, a, b)`, `src/java.rs`), and `CobolRuntime.CMPSITES` records it alongside the operands.
+- `patch-search-contract.pl` (`SEARCH_CONTRACT=1`): in 5% of runs, probe the oracle, pick one comparison site it reached, and hill-climb on the scalar numeric linkage fields (steps of ±1, 10, … 100,000 units, at most 200 oracle runs) to drive |a − b| at that site to zero. A step that leaves the site unreached (an invalid date makes `DATEUTIL` fail, so the age comparison is skipped) counts as no improvement.
+
+A first version searched in 25% of runs with up to 400 evaluations; mutants that survive then cost up to 800,000 oracle runs in the sequential cage, and the sweep was stopped and re-run with the lower budget.
+
+Results with recorded + domain + boundary + search contracts (`results/2026-12-09-paylimit-search/`; compile, unit-test and EOD columns identical to the previous runs):
+
+- PAYLIMIT: exactly one verdict changes: `001` is now caught (the search finds an open date exactly 30 days before the business date). 143 of 145; the survivors are the two equivalent mutants `020` and `082`.
+- CTRRULE (generic configuration): unchanged at 152 of 159. The four budget survivors `114`–`120` need cash in and cash out each above $10,000 in one call. That is a compound condition to satisfy rather than an equality to reach, over item amounts inside the `OCCURS` table, which the search does not step.
+
+**Three modules, automatic configuration, sequential cage:** 234 of 234 EOD-changing mutants, 404 of 413 overall. Of the 9 survivors, 5 are equivalent (`CTRRULE 061, 079, 155`, `PAYLIMIT 020, 082`) and 4 are the CTRRULE compound-condition cases, which the same contracts reach at run 7,876. Every non-equivalent mutant is caught within 10,000 runs; 404 of the 408 non-equivalent mutants (99.0%) within the 2,000-run budget.
+
+Next: condition-satisfying search over repeated-table fields (an objective that makes a compound condition true, not just an operand equal), which would bring the four remaining mutants inside the standard budget.
 
 ## What pure determinism already covers
 

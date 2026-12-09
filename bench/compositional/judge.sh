@@ -30,7 +30,7 @@ cage() { # $1 template dir; remaining args: env assignments
   local t=$1; shift; local d="$W/$(basename "$t")"
   mkdir -p "$d"; cp "$t"/*.java "$t/manifest.json" "$d"/
   sed 's/public class Stage0Program/public class CandidateProgram/' "$W/tr/Stage0Program.java" > "$d/CandidateProgram.java"
-  local r; r=$(cd "$ROOT" && env -u DATE_CONTRACT -u AMOUNT_CONTRACT -u RECORDED_CONTRACT -u DOMAIN_CONTRACT -u BOUNDARY_CONTRACT -u SEQUENCE "$@" \
+  local r; r=$(cd "$ROOT" && env -u DATE_CONTRACT -u AMOUNT_CONTRACT -u RECORDED_CONTRACT -u DOMAIN_CONTRACT -u BOUNDARY_CONTRACT -u SEARCH_CONTRACT -u SEQUENCE "$@" \
     target/release/legible verify-java --dir "$d" --runs 2000 --seed 1 --concise "${JAVA_ARGS[@]}" 2>&1 | grep -o 'status=[a-z]*' | head -1)
   case $r in status=ok) echo pass ;; status=mismatch) echo KILL ;; *) echo err ;; esac
 }

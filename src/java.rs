@@ -1778,6 +1778,12 @@ impl<'a> Gen<'a> {
         format!("{prefix}{}", self.temp_counter)
     }
 
+    /// Unique id for an emitted numeric comparison (CobolRuntime.cmp site).
+    fn cmp_site(&mut self) -> usize {
+        self.temp_counter += 1;
+        self.temp_counter
+    }
+
     fn token_file(&self, token: &Token) -> String {
         self.expanded
             .token_files
@@ -2871,7 +2877,8 @@ impl<'a> Gen<'a> {
         } else if numeric {
             let left_value = self.numeric_expr(left);
             let right_value = self.numeric_expr(right);
-            format!("CobolRuntime.cmp({}, {})", left_value, right_value)
+            let site = self.cmp_site();
+            format!("CobolRuntime.cmp({site}, {}, {})", left_value, right_value)
         } else {
             self.alpha_compare_expr(left, right)
         };
@@ -2938,13 +2945,15 @@ impl<'a> Gen<'a> {
                         "new java.math.BigDecimal({})",
                         java_string(&numeric_literal_string(&literal_java_value(high)))
                     );
+                    let (lo, hi) = (self.cmp_site(), self.cmp_site());
                     parts.push(format!(
-                        "(CobolRuntime.cmp({0}, {1}) >= 0 && CobolRuntime.cmp({0}, {2}) <= 0)",
+                        "(CobolRuntime.cmp({lo}, {0}, {1}) >= 0 && CobolRuntime.cmp({hi}, {0}, {2}) <= 0)",
                         actual, low_num, high_num
                     ));
                 } else {
+                    let site = self.cmp_site();
                     parts.push(format!(
-                        "(CobolRuntime.cmp({0}, {1}) == 0)",
+                        "(CobolRuntime.cmp({site}, {0}, {1}) == 0)",
                         actual, low_num
                     ));
                 }
@@ -4499,8 +4508,9 @@ impl<'a> Gen<'a> {
                     let subject_value = self.numeric_expr(subject);
                     let low = self.numeric_expr(low_tokens);
                     let high = self.numeric_expr(high_tokens);
+                    let (lo, hi) = (self.cmp_site(), self.cmp_site());
                     parts.push(format!(
-                        "(CobolRuntime.cmp({0}, {1}) >= 0 && CobolRuntime.cmp({0}, {2}) <= 0)",
+                        "(CobolRuntime.cmp({lo}, {0}, {1}) >= 0 && CobolRuntime.cmp({hi}, {0}, {2}) <= 0)",
                         subject_value, low, high
                     ));
                 } else {
@@ -4514,7 +4524,11 @@ impl<'a> Gen<'a> {
             if numeric {
                 let left = self.numeric_expr(subject);
                 let right = self.numeric_expr(when);
-                parts.push(format!("CobolRuntime.cmp({}, {}) == 0", left, right));
+                let site = self.cmp_site();
+                parts.push(format!(
+                    "CobolRuntime.cmp({site}, {}, {}) == 0",
+                    left, right
+                ));
             } else {
                 parts.push(format!("({}) == 0", self.alpha_compare_expr(subject, when)));
             }
@@ -6203,9 +6217,15 @@ public final class CobolRuntime {
    * the boundaries the program actually compares against. Behaviour is otherwise unchanged.
    */
   public static java.util.List<BigDecimal> CMPLOG;
+  /** Site id of each logged comparison (one entry per operand pair in CMPLOG). */
+  public static java.util.List<Integer> CMPSITES;
 
-  public static int cmp(BigDecimal a, BigDecimal b) {
-    if (CMPLOG != null && CMPLOG.size() < 8192) { CMPLOG.add(a); CMPLOG.add(b); }
+  public static int cmp(int site, BigDecimal a, BigDecimal b) {
+    if (CMPLOG != null && CMPLOG.size() < 8192) {
+      CMPLOG.add(a);
+      CMPLOG.add(b);
+      if (CMPSITES != null) CMPSITES.add(site);
+    }
     return a.compareTo(b);
   }
 
