@@ -1,0 +1,12 @@
+# BUSINESS-DATE: seeded BANKCTL business date and the next business date
+0:8	20260930|20261001	00000000
+# CUST-TYPE: customers.psv TYPE (CUSTREC 88-levels I C T)
+18:1	C|I|T	X
+# CTR-EXEMPT-FLAG, MSB-FLAG: customers.psv CTREXEMPT, MSB
+19:1	N|Y	X
+20:1	N|Y	X
+# ITEM-DR-CR of items 1-4: TRANREC 88-levels (C credit, D debit)
+36:1	C|D	X
+62:1	C|D	X
+88:1	C|D	X
+114:1	C|D	X

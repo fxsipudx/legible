@@ -6,7 +6,8 @@ MODULE="${MODULE:-CTRRULE}"
 OUT="${OUT:-/tmp/legible-compositional/$MODULE}"
 CALLEE=""; CALLEE_MODE=""; CALLEE_SRC=""; CALLEE_LINKAGE=""; RECORD_LEN=""; DOMAIN=""
 # shellcheck source=/dev/null
-. "$HERE/modules/$MODULE.conf"
+CONF="${CONF:-$MODULE}"
+. "$HERE/modules/$CONF.conf"
 MODULE_SRC=""
 for d in rules common; do [ -f "$CB/src/cobol/$d/$MODULE.cbl" ] && MODULE_SRC="$CB/src/cobol/$d/$MODULE.cbl" && break; done
 [ -n "$MODULE_SRC" ] || { echo "no source for $MODULE" >&2; exit 2; }

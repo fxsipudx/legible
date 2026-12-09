@@ -508,7 +508,34 @@ Both real survivors need a boundary that is a function of several inputs, which 
 
 The `cmp` hook required updating one text-shape assertion in `tests/java_translate.rs` (it looked for `)).compareTo(` in generated code); all 43 tests pass and `verify-java` still passes on CardDemo 44/44 and GenApp 31/31.
 
-Next: replace CTRRULE's hand-picked dates and amounts with the generic recorded, domain and boundary contracts, so all three modules use the same automatic configuration.
+### One automatic configuration for all three modules
+
+CTRRULE was the last module with hand-picked contracts (a hand-written `DATEUTIL` stand-in, valid business dates, and 1–4 cash items drawn from a list of real amounts). `modules/CTRRULE-generic.conf` (`CONF=CTRRULE-generic MODULE=CTRRULE`) replaces all of that with the same building blocks PAYLIMIT uses: `DATEUTIL` coupled through its own Stage-0 translation; the 2,624-byte input prefix (header plus the 100-entry cash item table) recorded in hex at 8 real `CTRSCAN` calls; reference data from `customers.psv` and the `CUSTREC`/`TRANREC` 88-levels; and the boundary contract.
+
+The first run exposed a defect in the recorded contract: it copied only the first occurrence of fields inside an `OCCURS` group, so items 2–100 kept fuzzed bytes (invisible on GLDERIVE and PAYLIMIT, which have no tables in their linkage). The contract now fills every occurrence, each from the base block or from any occurrence of another recorded block, and nudges recorded scalar DISPLAY/COMP-3 numbers by −1..+3 units with 15% probability so counts, dates and amounts reach their neighbours.
+
+CTRRULE (`results/2026-12-09-ctrrule-generic/`), compile, unit-test and EOD columns identical to the hand-tuned run:
+
+| configuration | sequential cage, EOD-changing (of 114) | sequential cage, all (of 159) |
+|---|---:|---:|
+| hand-tuned contracts | 114 | 142 |
+| **generic, automatic** | **114** | **152** |
+
+The generic configuration catches 14 mutants the hand-tuned one missed (invalid debit/credit codes, an item count of 101, exact thresholds) and misses 4 it caught (`114`, `117`, `119`, `120`). Those 4 need one call in which cash in and cash out each exceed $10,000; the generic contract reaches that combination at run 7,876, so with 10,000 runs it catches them, but not within the 2,000-run budget used throughout this benchmark. The other 3 sequential-cage survivors are equivalent: `061` and `079` change `WS-FOUND = 'Y'` to `> 'Y'` in a loop exit, which can never be true and only lets the search loop run to its normal bound with the same result; `155` sets an exempt status that is already `N`.
+
+PAYLIMIT re-run with the revised recorded contract and recorded + domain + boundary as its default: identical to the committed boundary run on every row (142 of 145; 42 of 42 EOD-changing). GLDERIVE's linkage prefix has no numeric fields or tables, so the revision does not change its inputs.
+
+**Result across three structurally different modules, all with the automatic configuration** (413 mutants, 234 changing EOD output):
+
+| judge | EOD-changing caught (of 234) | all mutants caught (of 413) |
+|---|---:|---:|
+| isolated `verify-java` cage | 68 (29%) | 153 (37%) |
+| the bank's unit tests | 188 (80%) | 253 (61%) |
+| **sequential cage, automatic contracts** | **234 (100%)** | **403 (98%)** |
+
+The 10 sequential-cage survivors are 4 equivalent mutants (`CTRRULE 061, 079, 155`, `PAYLIMIT 020`), 4 that need more than the 2,000-run budget (`CTRRULE 114–120`), and 2 whose boundary is a function of several inputs (`PAYLIMIT 001`, age from two dates; `PAYLIMIT 082`, computed limit against a cap).
+
+Next: multi-input boundaries (solving for an input that places a computed value on a logged operand), and a budget that scales with the input space rather than a fixed 2,000 runs.
 
 ## What pure determinism already covers
 
