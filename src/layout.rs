@@ -986,10 +986,19 @@ impl ParsedClauses {
                         j += 1;
                     }
                     let mut raw = String::new();
-                    while j < tokens.len()
-                        && !is_clause_keyword(&tokens[j])
-                        && tokens[j].text != "."
-                    {
+                    while j < tokens.len() && !is_clause_keyword(&tokens[j]) {
+                        // A period immediately followed by more picture characters (no space,
+                        // e.g. `9.99-` or `***.**`) is the picture's decimal point, not the
+                        // end of the entry.
+                        if tokens[j].text == "."
+                            && !tokens.get(j + 1).is_some_and(|next| {
+                                next.line == tokens[j].line
+                                    && next.col == tokens[j].col + 1
+                                    && !is_clause_keyword(next)
+                            })
+                        {
+                            break;
+                        }
                         raw.push_str(&tokens[j].text);
                         j += 1;
                     }
@@ -1296,15 +1305,20 @@ pub fn parse_pic(raw: &str) -> PicSpec {
     }
 
     let has_alpha = expanded.chars().any(|ch| matches!(ch, 'X' | 'A'));
+    // A floating insertion string (two or more of + - $) supplies digit positions: every
+    // occurrence after the first. `----.--` is numeric-edited with six digit positions.
+    let floating = ['+', '-', '$']
+        .into_iter()
+        .find(|symbol| expanded.chars().filter(|ch| ch == symbol).count() >= 2);
+    let digit_positions =
+        expanded.chars().any(|ch| matches!(ch, '9' | 'Z' | '*')) || floating.is_some();
     let edited = expanded.chars().any(|ch| {
         matches!(
             ch,
             'Z' | '*' | ',' | '.' | '+' | '-' | '/' | 'B' | '0' | '$'
         )
-    }) && expanded.chars().any(|ch| matches!(ch, '9' | 'Z' | '*'));
-    let numeric = expanded.chars().any(|ch| matches!(ch, '9' | 'Z' | '*'))
-        || expanded.contains('V')
-        || expanded.contains('P');
+    }) && digit_positions;
+    let numeric = digit_positions || expanded.contains('V') || expanded.contains('P');
     spec.category = if edited && numeric {
         PicCategory::NumericEdited
     } else if numeric && !has_alpha {
@@ -1323,7 +1337,21 @@ pub fn parse_pic(raw: &str) -> PicSpec {
     let mut integer_digits = 0u32;
     let mut fractional_digits = 0u32;
     let mut p_scaling = 0i32;
+    let mut floating_seen = false;
     for ch in expanded.chars() {
+        if Some(ch) == floating {
+            // first floating symbol: insertion position; later ones: digit positions
+            if floating_seen {
+                if before_decimal {
+                    integer_digits += 1;
+                } else {
+                    fractional_digits += 1;
+                }
+            }
+            floating_seen = true;
+            display_len += 1;
+            continue;
+        }
         match ch {
             '9' | 'Z' | '*' => {
                 if before_decimal {
@@ -1353,6 +1381,10 @@ pub fn parse_pic(raw: &str) -> PicSpec {
                 }
             }
             ',' | '/' | 'B' | '+' | '-' | '$' | '0' => {
+                display_len += 1;
+            }
+            // the CR / DB sign symbols (B is counted above)
+            'C' | 'R' | 'D' if spec.category == PicCategory::NumericEdited => {
                 display_len += 1;
             }
             _ => {}

@@ -1256,6 +1256,7 @@ impl JavaProject {
         let translate_started = std::time::Instant::now();
         let (procedures, linkage_params) = compile_procedures(expanded, structural, layout);
         let mut gen = Gen::new(expanded, layout, procedures, linkage_params);
+        gen.is_initial = structural.is_initial;
         let stage0 = format!("{}{}", package_line(options.package), gen.emit_stage0());
         let unhandled = gen.unhandled.clone();
         let contract = emit_contract_java(layout, &gen.linkage_params, options.package);
@@ -1610,6 +1611,70 @@ fn split_paren_parts(tokens: &[Token]) -> ParenParts {
     }
 }
 
+/// Result category of an intrinsic function: `Some(true)` numeric, `Some(false)` alphanumeric,
+/// `None` unknown to the translator.
+fn intrinsic_is_numeric(name: &str) -> Option<bool> {
+    match name {
+        "NUMVAL" | "NUMVAL-C" | "LENGTH" | "BYTE-LENGTH" | "MOD" | "REM" | "INTEGER"
+        | "INTEGER-PART" | "INTEGER-OF-DATE" | "DATE-OF-INTEGER" | "TEST-DATE-YYYYMMDD"
+        | "TEST-NUMVAL" | "TEST-NUMVAL-C" | "RANDOM" | "ABS" | "MAX" | "MIN" | "ORD" | "SQRT"
+        | "INTEGER-OF-DAY" | "DAY-OF-INTEGER" | "ANNUITY" | "PRESENT-VALUE" | "SUM" | "MEAN"
+        | "MEDIAN" | "RANGE" | "FACTORIAL" | "LOG" | "LOG10" | "EXP" | "SIN" | "COS" | "TAN" => {
+            Some(true)
+        }
+        "CURRENT-DATE" | "WHEN-COMPILED" | "UPPER-CASE" | "LOWER-CASE" | "TRIM" | "REVERSE"
+        | "CHAR" | "CONCATENATE" | "SUBSTITUTE" | "SUBSTITUTE-CASE" | "HEX-OF" => Some(false),
+        _ => None,
+    }
+}
+
+/// Splits intrinsic arguments: on top-level commas, otherwise at operand boundaries
+/// (`MOD(A B)`), keeping arithmetic expressions, subscripts and qualifiers together.
+fn split_function_args(tokens: &[Token]) -> Vec<Vec<Token>> {
+    let is_op = |text: &str| matches!(text, "+" | "-" | "*" | "/" | "**");
+    let has_comma = {
+        let mut depth = 0i32;
+        tokens.iter().any(|token| {
+            match token.text.as_str() {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && token.text == ","
+        })
+    };
+    let mut args: Vec<Vec<Token>> = Vec::new();
+    let mut current: Vec<Token> = Vec::new();
+    let mut depth = 0i32;
+    for (i, token) in tokens.iter().enumerate() {
+        let text = token.text.as_str();
+        if depth == 0 && has_comma && text == "," {
+            args.push(std::mem::take(&mut current));
+            continue;
+        }
+        if depth == 0 && !has_comma && !current.is_empty() {
+            let prev = tokens[i - 1].text.as_str();
+            let boundary = !is_op(prev)
+                && !is_op(text)
+                && !matches!(prev, "(" | "OF" | "IN" | "FUNCTION")
+                && !matches!(text, "(" | ")" | "OF" | "IN");
+            if boundary {
+                args.push(std::mem::take(&mut current));
+            }
+        }
+        match text {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        current.push(*token);
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
 fn take_parenthesized(cursor: &mut RefCursor<'_>) -> Option<Vec<Token>> {
     if !cursor.at("(") {
         return None;
@@ -1646,6 +1711,8 @@ struct Gen<'a> {
     temp_counter: usize,
     current_procedure: String,
     current_exit_section_pc: usize,
+    /// `IS INITIAL` program: storage and index state are reset on every call.
+    is_initial: bool,
 }
 
 fn java_packed_expr(raw: &str) -> String {
@@ -1700,6 +1767,7 @@ impl<'a> Gen<'a> {
             unhandled: Vec::new(),
             branch_literals,
             temp_counter: 0,
+            is_initial: false,
             current_procedure: String::new(),
             current_exit_section_pc: 0,
         }
@@ -1708,6 +1776,12 @@ impl<'a> Gen<'a> {
     fn next_temp(&mut self, prefix: &str) -> String {
         self.temp_counter += 1;
         format!("{prefix}{}", self.temp_counter)
+    }
+
+    /// Unique id for an emitted numeric comparison (CobolRuntime.cmp site).
+    fn cmp_site(&mut self) -> usize {
+        self.temp_counter += 1;
+        self.temp_counter
     }
 
     fn token_file(&self, token: &Token) -> String {
@@ -2186,8 +2260,88 @@ impl<'a> Gen<'a> {
                 let value = self.string_primary(cursor);
                 format!("CobolRuntime.numericFromAlpha({})", value)
             }
-            _ => "java.math.BigDecimal.ZERO".into(),
+            name @ ("MOD" | "REM" | "INTEGER" | "INTEGER-PART" | "INTEGER-OF-DATE"
+            | "DATE-OF-INTEGER" | "TEST-DATE-YYYYMMDD" | "TEST-NUMVAL"
+            | "TEST-NUMVAL-C" | "BYTE-LENGTH") => {
+                let raw = take_parenthesized(cursor).unwrap_or_default();
+                let args = split_function_args(&raw);
+                let arity = match name {
+                    "MOD" | "REM" => 2,
+                    _ => 1,
+                };
+                if args.len() != arity {
+                    return self.unhandled_function_numeric(&function, &raw);
+                }
+                match name {
+                    "TEST-NUMVAL" | "TEST-NUMVAL-C" => {
+                        let value = self.string_expr(&args[0]);
+                        format!(
+                            "CobolRuntime.fnTestNumval({}, {})",
+                            value,
+                            name == "TEST-NUMVAL-C"
+                        )
+                    }
+                    "BYTE-LENGTH" => {
+                        let mut inner = RefCursor::new(&args[0]);
+                        if args[0].len() == 1 && args[0][0].kind == TokenKind::StringLit {
+                            return format!(
+                                "java.math.BigDecimal.valueOf({})",
+                                args[0][0].text.chars().count()
+                            );
+                        }
+                        match parse_dataref(&mut inner).and_then(|r| self.resolve_access(&r)) {
+                            Some(access) => {
+                                format!("java.math.BigDecimal.valueOf({})", access.len)
+                            }
+                            None => self.unhandled_function_numeric(&function, &raw),
+                        }
+                    }
+                    _ => {
+                        let values = args
+                            .iter()
+                            .map(|arg| self.numeric_expr(arg))
+                            .collect::<Vec<_>>();
+                        let method = match name {
+                            "MOD" => "fnMod",
+                            "REM" => "fnRem",
+                            "INTEGER" => "fnInteger",
+                            "INTEGER-PART" => "fnIntegerPart",
+                            "INTEGER-OF-DATE" => "fnIntegerOfDate",
+                            "DATE-OF-INTEGER" => "fnDateOfInteger",
+                            _ => "fnTestDateYyyymmdd",
+                        };
+                        format!("CobolRuntime.{method}({})", values.join(", "))
+                    }
+                }
+            }
+            _ => {
+                let raw = take_parenthesized(cursor).unwrap_or_default();
+                self.unhandled_function_numeric(&function, &raw)
+            }
         }
+    }
+
+    /// Records an intrinsic the translator does not implement, so `translate` reports it and
+    /// the run trace shows it, instead of silently substituting a value.
+    fn note_unhandled_function(&mut self, function: &Token, args: &[Token]) -> String {
+        let file = self.token_file(function);
+        let text = format!("FUNCTION {}({})", function.text, render_tokens(args));
+        self.unhandled.push(UnhandledStatement {
+            file: file.clone(),
+            line: function.line as usize,
+            text: text.clone(),
+        });
+        format!(
+            "{}, {}, {}",
+            java_string(&file),
+            function.line,
+            java_string(&text)
+        )
+    }
+
+    fn unhandled_function_numeric(&mut self, function: &Token, args: &[Token]) -> String {
+        let site = self.note_unhandled_function(function, args);
+        format!("CobolRuntime.unhandledNumeric(st.ctx.env, {site})")
     }
 
     fn string_expr(&mut self, tokens: &[Token]) -> String {
@@ -2246,6 +2400,7 @@ impl<'a> Gen<'a> {
                 }
                 "FUNCTION" => {
                     cursor.pos += 1;
+                    let name_pos = cursor.pos;
                     let function = cursor.peek().copied().unwrap_or(token);
                     cursor.pos += 1;
                     let args = take_parenthesized(cursor);
@@ -2290,12 +2445,23 @@ impl<'a> Gen<'a> {
                                 _ => format!("({}).trim()", inner),
                             }
                         }
+                        name if intrinsic_is_numeric(name) == Some(true) => {
+                            // numeric intrinsic in an alphanumeric context: evaluate, then
+                            // use its plain decimal text
+                            let tokens = cursor.tokens;
+                            let mut sub = RefCursor::new(&tokens[name_pos..cursor.pos]);
+                            let value = self.numeric_function(&mut sub);
+                            format!("({}).toPlainString()", value)
+                        }
                         _ => {
-                            if let Some(args) = args {
+                            let raw = args.clone().unwrap_or_default();
+                            let site = self.note_unhandled_function(&function, &raw);
+                            let value = if let Some(args) = args {
                                 self.string_expr(&args)
                             } else {
                                 self.string_primary(cursor)
-                            }
+                            };
+                            format!("CobolRuntime.unhandledAlpha(st.ctx.env, {site}, {value})")
                         }
                     }
                 }
@@ -2381,6 +2547,12 @@ impl<'a> Gen<'a> {
             TokenKind::Word => {
                 if matches!(first.text.as_str(), "ZERO" | "ZEROS" | "ZEROES") {
                     return true;
+                }
+                if first.text == "FUNCTION" {
+                    return tokens
+                        .get(1)
+                        .and_then(|name| intrinsic_is_numeric(&name.text))
+                        .unwrap_or(false);
                 }
                 if matches!(
                     first.text.as_str(),
@@ -2705,7 +2877,8 @@ impl<'a> Gen<'a> {
         } else if numeric {
             let left_value = self.numeric_expr(left);
             let right_value = self.numeric_expr(right);
-            format!("({}).compareTo({})", left_value, right_value)
+            let site = self.cmp_site();
+            format!("CobolRuntime.cmp({site}, {}, {})", left_value, right_value)
         } else {
             self.alpha_compare_expr(left, right)
         };
@@ -2772,12 +2945,17 @@ impl<'a> Gen<'a> {
                         "new java.math.BigDecimal({})",
                         java_string(&numeric_literal_string(&literal_java_value(high)))
                     );
+                    let (lo, hi) = (self.cmp_site(), self.cmp_site());
                     parts.push(format!(
-                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        "(CobolRuntime.cmp({lo}, {0}, {1}) >= 0 && CobolRuntime.cmp({hi}, {0}, {2}) <= 0)",
                         actual, low_num, high_num
                     ));
                 } else {
-                    parts.push(format!("(({0}).compareTo({1}) == 0)", actual, low_num));
+                    let site = self.cmp_site();
+                    parts.push(format!(
+                        "(CobolRuntime.cmp({site}, {0}, {1}) == 0)",
+                        actual, low_num
+                    ));
                 }
             } else {
                 let actual = self.string_read(&access);
@@ -3153,7 +3331,6 @@ impl<'a> Gen<'a> {
             "/** Deterministic mechanical Stage-0 translation. Auditable, not idiomatic. */\n",
         );
         out.push_str("public class Stage0Program implements ProgramContract {\n");
-        out.push_str("  private static final int MAX_STEPS = 25000;\n");
         out.push_str("  private static final int PROC_COUNT = ");
         out.push_str(&self.procedures.len().to_string());
         out.push_str(";\n\n");
@@ -3164,9 +3341,12 @@ impl<'a> Gen<'a> {
         out.push_str("  private static final class ExecState {\n");
         out.push_str("    final ProgramContext ctx;\n    int steps;\n    int jumpPc = -1;\n    boolean stopped;\n");
         out.push_str("    final ArrayDeque<PerformFrame> performStack = new ArrayDeque<>();\n");
-        out.push_str("    final HashMap<String,Integer> indexes = new HashMap<>();\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
+        // INDEXED BY values live in the context so they persist across CALLs with WORKING-STORAGE.
+        out.push_str("    final java.util.Map<String,Integer> indexes;\n    final HashMap<String,Integer> alterTargets = new HashMap<>();\n");
         out.push_str("    final byte[] missing = new byte[256];\n");
-        out.push_str("    ExecState(ProgramContext ctx) { this.ctx = ctx; }\n");
+        out.push_str(
+            "    final int maxSteps;\n    ExecState(ProgramContext ctx) { this.ctx = ctx; this.indexes = ctx.indexes; this.maxSteps = ctx.maxSteps; }\n",
+        );
         out.push_str("    byte[] mem(String key, int len) { return ctx.storage(key, len); }\n");
         out.push_str("    int indexValue(String name) { return indexes.getOrDefault(name, 1); }\n");
         out.push_str("    void setIndex(String name, int value) { indexes.put(name, Math.max(0, value)); }\n");
@@ -3174,11 +3354,17 @@ impl<'a> Gen<'a> {
         out.push_str("  }\n\n");
         out.push_str("  @Override\n  public void execute(ProgramContext ctx) {\n");
         out.push_str("    ExecState st = new ExecState(ctx);\n");
-        out.push_str("    ctx.storage.clear();\n");
-        out.push_str("    initStorage(st);\n");
+        // COBOL keeps WORKING-STORAGE (and index values) for the life of the run unit:
+        // initialise on the first CALL only, unless the program is IS INITIAL.
+        if self.is_initial {
+            out.push_str("    ctx.storage.clear();\n    ctx.indexes.clear();\n");
+            out.push_str("    initStorage(st);\n");
+        } else {
+            out.push_str("    if (ctx.storage.isEmpty()) initStorage(st);\n");
+        }
         out.push_str("    initHostRegisters(st);\n");
         out.push_str(
-            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n  }\n\n",
+            "    if (PROC_COUNT > 0) {\n      runRange(st, 0, PROC_COUNT - 1);\n    }\n    if (st.steps >= st.maxSteps) {\n      ctx.stepBudgetExhausted = true;\n      ctx.env.unhandled(\"Stage0Program.java\", 0, \"step budget of \" + st.maxSteps + \" exhausted; execution stopped early\");\n    }\n  }\n\n",
         );
         out.push_str("  private void performRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    if (startPc < 0 || endPc < startPc || startPc >= PROC_COUNT || st.performStack.size() >= 512) {\n");
@@ -3193,7 +3379,7 @@ impl<'a> Gen<'a> {
         out.push_str("  private void runRange(ExecState st, int startPc, int endPc) {\n");
         out.push_str("    int pc = startPc;\n");
         out.push_str(
-            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < MAX_STEPS) {\n",
+            "    while (!st.stopped && pc >= 0 && pc < PROC_COUNT && st.steps < st.maxSteps) {\n",
         );
         out.push_str("      if (pc == endPc + 1) break;\n");
         out.push_str("      int before = pc;\n");
@@ -3338,7 +3524,7 @@ impl<'a> Gen<'a> {
             self.emit_stmt(stmt, out, indent, next_pc);
             let _ = writeln!(
                 out,
-                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= MAX_STEPS) return {next_pc};"
+                "{pad}if (st.jumpPc >= 0 || st.stopped || st.steps >= st.maxSteps) return {next_pc};"
             );
         }
     }
@@ -4322,8 +4508,9 @@ impl<'a> Gen<'a> {
                     let subject_value = self.numeric_expr(subject);
                     let low = self.numeric_expr(low_tokens);
                     let high = self.numeric_expr(high_tokens);
+                    let (lo, hi) = (self.cmp_site(), self.cmp_site());
                     parts.push(format!(
-                        "(({0}).compareTo({1}) >= 0 && ({0}).compareTo({2}) <= 0)",
+                        "(CobolRuntime.cmp({lo}, {0}, {1}) >= 0 && CobolRuntime.cmp({hi}, {0}, {2}) <= 0)",
                         subject_value, low, high
                     ));
                 } else {
@@ -4337,7 +4524,11 @@ impl<'a> Gen<'a> {
             if numeric {
                 let left = self.numeric_expr(subject);
                 let right = self.numeric_expr(when);
-                parts.push(format!("({}).compareTo({}) == 0", left, right));
+                let site = self.cmp_site();
+                parts.push(format!(
+                    "CobolRuntime.cmp({site}, {}, {}) == 0",
+                    left, right
+                ));
             } else {
                 parts.push(format!("({}) == 0", self.alpha_compare_expr(subject, when)));
             }
@@ -4417,7 +4608,7 @@ impl<'a> Gen<'a> {
             };
             let count = self.int_expr(count_tokens);
             let var = self.next_temp("perfTimes");
-            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < MAX_STEPS; {var}++) {{");
+            let _ = writeln!(out, "{pad}for (int {var} = 0; {var} < ({count}) && !st.stopped && st.steps < st.maxSteps; {var}++) {{");
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
             }
@@ -4453,7 +4644,15 @@ impl<'a> Gen<'a> {
             let cond = self.condition_expr(cond_tokens);
             self.emit_store_numeric_inline(var_tokens, &init, out, indent);
             let guard = self.next_temp("varyGuard");
-            let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+            let _ = writeln!(out, "{pad}int {guard} = 0;");
+            let _ = writeln!(
+                out,
+                "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+            );
+            let _ = writeln!(
+                out,
+                "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+            );
             for line in body_code.lines() {
                 let _ = writeln!(out, "{line}");
             }
@@ -4478,14 +4677,30 @@ impl<'a> Gen<'a> {
                 .any(|pair| pair[0].text == "TEST" && pair[1].text == "AFTER");
             let guard = self.next_temp("untilGuard");
             if test_after {
-                let _ = writeln!(out, "{pad}for (int {guard} = 0; {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                let _ = writeln!(out, "{pad}int {guard} = 0;");
+                let _ = writeln!(
+                    out,
+                    "{pad}for (; !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
                 }
                 let _ = writeln!(out, "{pad}  if ({cond}) break;");
                 let _ = writeln!(out, "{pad}}}");
             } else {
-                let _ = writeln!(out, "{pad}for (int {guard} = 0; !({cond}) && {guard} < 100000 && !st.stopped && st.steps < MAX_STEPS; {guard}++) {{");
+                let _ = writeln!(out, "{pad}int {guard} = 0;");
+                let _ = writeln!(
+                    out,
+                    "{pad}for (; !({cond}) && !st.stopped && st.steps < st.maxSteps; {guard}++) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "{pad}  if ({guard} >= st.maxSteps) {{ st.steps = st.maxSteps; break; }}"
+                );
                 for line in body_code.lines() {
                     let _ = writeln!(out, "{line}");
                 }
@@ -4719,11 +4934,8 @@ impl<'a> Gen<'a> {
         next_pc: usize,
     ) {
         let pad = " ".repeat(indent);
-        let table_start = if header.get(1).is_some_and(|token| token.text == "ALL") {
-            2
-        } else {
-            1
-        };
+        let search_all = header.get(1).is_some_and(|token| token.text == "ALL");
+        let table_start = if search_all { 2 } else { 1 };
         let mut cursor = RefCursor::new(&header[table_start.min(header.len())..]);
         let Some(reference) = parse_dataref(&mut cursor) else {
             self.emit_compile_unknown(header, out, indent);
@@ -4743,9 +4955,14 @@ impl<'a> Gen<'a> {
         let found = self.next_temp("searchFound");
         let pos = self.next_temp("searchPos");
         let _ = writeln!(out, "{pad}boolean {found} = false;");
+        // Serial SEARCH starts at the index's current value, not at 1; SEARCH ALL covers the table.
+        let start = index_name.as_ref().filter(|_| !search_all).map_or_else(
+            || "1".to_string(),
+            |name| format!("Math.max(1, st.indexValue({}))", java_string(name)),
+        );
         let _ = writeln!(
             out,
-            "{pad}for (int {pos} = 1; {pos} <= {occurs} && !{found} && !st.stopped; {pos}++) {{"
+            "{pad}for (int {pos} = {start}; {pos} <= {occurs} && !{found} && !st.stopped; {pos}++) {{"
         );
         if let Some(index_name) = &index_name {
             let _ = writeln!(
@@ -4769,6 +4986,16 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, "{pad}}}");
         let _ = writeln!(out, "{pad}if (!{found}) {{");
+        // An unsuccessful serial SEARCH leaves the index past the last occurrence.
+        if let Some(name) = index_name.as_ref().filter(|_| !search_all) {
+            let _ = writeln!(
+                out,
+                "{pad}  st.setIndex({}, Math.max(st.indexValue({}), {}));",
+                java_string(name),
+                java_string(name),
+                occurs + 1
+            );
+        }
         self.emit_statements(at_end, out, indent + 2, next_pc);
         let _ = writeln!(out, "{pad}}}");
     }
@@ -5293,17 +5520,42 @@ impl<'a> Gen<'a> {
             self.emit_compile_unknown(tokens, out, indent);
             return;
         };
-        let source_end = position_of(tokens, "DELIMITED").unwrap_or(into);
-        let operands = split_display_operands(&tokens[1..source_end]);
+        // Phrases: `src... DELIMITED [BY] {SIZE | delimiter}`, repeated. Each source is cut at
+        // the first occurrence of its phrase's delimiter; all phrases are concatenated.
         let mut parts = Vec::new();
-        for operand in operands {
-            if operand
-                .first()
-                .is_some_and(|token| token.text == "DELIMITED")
-            {
-                break;
+        let mut rest = &tokens[1..into];
+        while !rest.is_empty() {
+            let delimited = position_of(rest, "DELIMITED").unwrap_or(rest.len());
+            let sources = split_display_operands(&rest[..delimited]);
+            let mut delimiter = "null".to_string();
+            let mut consumed = delimited;
+            if delimited < rest.len() {
+                let mut after = delimited + 1;
+                if rest.get(after).is_some_and(|token| token.text == "BY") {
+                    after += 1;
+                }
+                while rest
+                    .get(after)
+                    .is_some_and(|token| token.text == "," && token.kind != TokenKind::StringLit)
+                {
+                    after += 1;
+                }
+                let operand = split_display_operands(&rest[after..])
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                if !(operand.len() == 1 && operand[0].text == "SIZE") {
+                    delimiter = self.string_expr(&operand);
+                }
+                consumed = after + operand.len().max(1);
             }
-            parts.push(self.string_expr(&operand));
+            for source in sources {
+                let value = self.string_expr(&source);
+                parts.push(format!(
+                    "CobolRuntime.stringDelimited({value}, {delimiter})"
+                ));
+            }
+            rest = &rest[consumed.min(rest.len())..];
         }
         let text = if parts.is_empty() {
             "\"\"".into()
@@ -5311,12 +5563,42 @@ impl<'a> Gen<'a> {
             parts.join(" + ")
         };
         let target_tokens = &tokens[into + 1..];
-        let end = position_of(target_tokens, "WITH").unwrap_or(target_tokens.len());
+        let pointer = position_of(target_tokens, "POINTER");
+        let end = position_of(target_tokens, "WITH")
+            .or(pointer)
+            .or_else(|| position_of(target_tokens, "ON"))
+            .or_else(|| position_of(target_tokens, "OVERFLOW"))
+            .unwrap_or(target_tokens.len());
+        if position_of(target_tokens, "OVERFLOW").is_some() {
+            // ON OVERFLOW branches are not modelled: report them rather than drop them
+            self.emit_compile_unknown(target_tokens, out, indent);
+        }
         let mut cursor = RefCursor::new(&target_tokens[..end]);
-        if let Some(reference) = parse_dataref(&mut cursor) {
-            if let Some(access) = self.resolve_access(&reference) {
-                let statement = self.write_string_stmt(&access, &text);
-                let _ = writeln!(out, "{pad}{statement}");
+        let Some(access) = parse_dataref(&mut cursor).and_then(|r| self.resolve_access(&r)) else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let pointer_tokens = pointer.map(|p| {
+            let after = &target_tokens[p + 1..];
+            let mut cursor = RefCursor::new(after);
+            let _ = parse_dataref(&mut cursor);
+            after[..cursor.pos.max(1).min(after.len())].to_vec()
+        });
+        let start = match &pointer_tokens {
+            Some(ptr) => format!("({}).intValue()", self.numeric_expr(ptr)),
+            None => "1".into(),
+        };
+        let call = format!(
+            "CobolRuntime.stringInto({}, {}, {}, {start}, {text})",
+            access.mem, access.offset, access.len
+        );
+        match pointer_tokens {
+            Some(ptr) => {
+                let updated = format!("java.math.BigDecimal.valueOf({call})");
+                self.emit_store_numeric(&ptr, &updated, false, out, indent);
+            }
+            None => {
+                let _ = writeln!(out, "{pad}{call};");
             }
         }
     }
@@ -5414,12 +5696,19 @@ fn split_display_operands(tokens: &[Token]) -> Vec<Vec<Token>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < tokens.len() {
-        if tokens[pos].text == "," || tokens[pos].text == "UPON" || tokens[pos].text == "WITH" {
+        // separator commas and keywords, but not a quoted ',' literal
+        if tokens[pos].kind != TokenKind::StringLit
+            && (tokens[pos].text == "," || tokens[pos].text == "UPON" || tokens[pos].text == "WITH")
+        {
             pos += 1;
             continue;
         }
         let start = pos;
         pos += 1;
+        // `FUNCTION name(args)` is one operand: keep the function name with its keyword
+        if tokens[start].text == "FUNCTION" && pos < tokens.len() {
+            pos += 1;
+        }
         if matches!(tokens[start].kind, TokenKind::Word | TokenKind::Number) {
             while pos < tokens.len() {
                 if matches!(tokens[pos].text.as_str(), "OF" | "IN") && pos + 1 < tokens.len() {
@@ -5806,31 +6095,58 @@ public final class CobolRuntime {
     StringBuilder out = new StringBuilder();
     for (int i = 0; i < picture.length(); i++) {
       char ch = Character.toUpperCase(picture.charAt(i));
-      out.append(ch);
-      if (i + 1 < picture.length() && picture.charAt(i) == '(') {
+      if (ch == '(' && out.length() > 0) {
+        // X(n): repeat the preceding symbol n times in total
         int j = i + 1;
         StringBuilder countText = new StringBuilder();
         while (j < picture.length() && Character.isDigit(picture.charAt(j))) countText.append(picture.charAt(j++));
         if (j < picture.length() && picture.charAt(j) == ')' && countText.length() > 0) {
+          char repeated = out.charAt(out.length() - 1);
           int count = Integer.parseInt(countText.toString());
-          for (int k = 1; k < count; k++) out.append(ch);
+          for (int k = 1; k < count; k++) out.append(repeated);
           i = j;
+          continue;
         }
       }
+      out.append(ch);
     }
     return out.toString();
   }
 
+  /**
+   * MOVE to a numeric-edited item: digit positions 9 Z * and floating insertion strings
+   * (+ - $ repeated: the first is the symbol position, the rest are digit positions);
+   * insertion characters , B 0 / . ; fixed signs + - CR DB; zero suppression ends at the
+   * first non-zero digit or the decimal point; an all-suppressed zero value is blank (or
+   * asterisks, keeping the point, for * fill).
+   */
   public static void writeNumericEdited(byte[] memory, int off, String picPattern, BigDecimal value) {
     if (value == null) value = BigDecimal.ZERO;
     String pattern = expandPicture(picPattern == null ? "9" : picPattern);
+    int len = pattern.length();
+    // trailing CR / DB occupy two positions
+    boolean creditDebit = len >= 2 && (pattern.endsWith("CR") || pattern.endsWith("DB"));
+    int body = creditDebit ? len - 2 : len;
+    // floating symbol: + - or $ occurring at least twice in the body
+    char floating = 0;
+    for (char candidate : new char[] {'+', '-', '$'}) {
+      int count = 0;
+      for (int i = 0; i < body; i++) if (pattern.charAt(i) == candidate) count++;
+      if (count >= 2) { floating = candidate; break; }
+    }
+    int firstFloating = floating == 0 ? -1 : pattern.indexOf(floating);
+    boolean[] digitPos = new boolean[len];
     int digitPositions = 0;
     int scale = 0;
     boolean afterDot = false;
-    for (int i = 0; i < pattern.length(); i++) {
+    boolean hasNine = false;
+    for (int i = 0; i < body; i++) {
       char ch = pattern.charAt(i);
       if (ch == '.' || ch == 'V') afterDot = true;
-      if (ch == '9' || ch == 'Z' || ch == '*') {
+      boolean digit = ch == '9' || ch == 'Z' || ch == '*' || (ch == floating && i != firstFloating);
+      if (ch == '9') hasNine = true;
+      if (digit) {
+        digitPos[i] = true;
         digitPositions++;
         if (afterDot) scale++;
       }
@@ -5838,28 +6154,203 @@ public final class CobolRuntime {
     BigInteger units = decimalUnits(value.abs(), scale, false).mod(BigInteger.TEN.pow(Math.max(1, digitPositions)));
     String digits = units.toString();
     if (digits.length() < digitPositions) digits = "0".repeat(digitPositions - digits.length()) + digits;
-    boolean negative = value.signum() < 0;
-    boolean suppress = true;
-    int digitIndex = 0;
+    boolean negative = value.signum() < 0 && units.signum() != 0;
+    // GnuCOBOL: a trailing fixed sign also shows a value that truncates to zero at the
+    // picture's scale but not at one more decimal place (-0.004 into 9.99- gives 0.00-)
+    boolean negativeTrailing = value.signum() < 0
+        && decimalUnits(value.abs(), scale + 1, false)
+            .mod(BigInteger.TEN.pow(Math.max(1, digitPositions) + 1)).signum() != 0;
+    boolean asterisk = pattern.indexOf('*') >= 0;
+    char fill = asterisk ? '*' : ' ';
     StringBuilder out = new StringBuilder();
-    for (int i = 0; i < pattern.length(); i++) {
+    if (units.signum() == 0 && !hasNine) {
+      // value zero and every digit position suppresses: blank, or asterisks keeping the point
+      for (int i = 0; i < len; i++) {
+        char ch = pattern.charAt(i);
+        if (ch == 'V') continue;
+        out.append(asterisk ? (ch == '.' ? '.' : '*') : ' ');
+      }
+      writeAlpha(memory, off, out.length(), out.toString());
+      return;
+    }
+    boolean significant = false;
+    int digitIndex = 0;
+    int lastSuppressed = -1; // output index of the rightmost suppressed position so far
+    for (int i = 0; i < body; i++) {
       char ch = pattern.charAt(i);
-      if (ch == '9' || ch == 'Z' || ch == '*') {
-        char digit = digitIndex < digits.length() ? digits.charAt(digitIndex++) : '0';
-        if (digit != '0' || ch == '9' || i == pattern.length() - 1) suppress = false;
-        if (ch == 'Z' && suppress) out.append(' ');
-        else if (ch == '*' && suppress) out.append('*');
-        else out.append(digit);
-      } else if (ch == ',') {
-        out.append(suppress ? ' ' : ',');
+      if (ch == 'V') continue;
+      if (digitPos[i]) {
+        char digit = digits.charAt(digitIndex++);
+        if (!significant && (digit != '0' || ch == '9')) significant = true;
+        if (significant) out.append(digit);
+        else { lastSuppressed = out.length(); out.append(ch == '*' ? '*' : ' '); }
+      } else if (ch == '.') {
+        if (!significant) significant = true;
+        out.append('.');
+      } else if (ch == ',' || ch == 'B' || ch == '0' || ch == '/') {
+        char shown = ch == 'B' ? ' ' : ch;
+        if (significant) out.append(shown);
+        else { lastSuppressed = out.length(); out.append(fill); }
+      } else if (ch == floating && i == firstFloating) {
+        lastSuppressed = out.length();
+        out.append(' ');
       } else if (ch == '+' || ch == '-') {
-        boolean show = ch == '+' || negative || !suppress;
-        out.append(show ? (negative ? '-' : '+') : ' ');
+        boolean trailing = i == body - 1 && i > 0;
+        boolean neg = trailing ? negativeTrailing : negative;
+        out.append(neg ? '-' : (ch == '+' ? '+' : ' '));
       } else {
         out.append(ch);
       }
     }
-    writeAlpha(memory, off, pattern.length(), out.toString());
+    if (floating != 0 && lastSuppressed >= 0) {
+      // the floating symbol sits immediately left of the first significant character
+      char symbol = floating == '$' ? '$' : floating == '+' ? (negative ? '-' : '+') : (negative ? '-' : ' ');
+      out.setCharAt(lastSuppressed, symbol);
+    }
+    if (creditDebit) out.append(negative ? pattern.substring(body) : "  ");
+    writeAlpha(memory, off, out.length(), out.toString());
+  }
+
+  /**
+   * Numeric comparison used by generated conditions. When CMPLOG is non-null (set by a fuzz
+   * harness for one oracle run) both operands are recorded, so inputs can be placed exactly on
+   * the boundaries the program actually compares against. Behaviour is otherwise unchanged.
+   */
+  public static java.util.List<BigDecimal> CMPLOG;
+  /** Site id of each logged comparison (one entry per operand pair in CMPLOG). */
+  public static java.util.List<Integer> CMPSITES;
+
+  public static int cmp(int site, BigDecimal a, BigDecimal b) {
+    if (CMPLOG != null && CMPLOG.size() < 8192) {
+      CMPLOG.add(a);
+      CMPLOG.add(b);
+      if (CMPSITES != null) CMPSITES.add(site);
+    }
+    return a.compareTo(b);
+  }
+
+  /** One STRING source with its DELIMITED phrase; a null delimiter means DELIMITED BY SIZE. */
+  public static String stringDelimited(String source, String delimiter) {
+    if (source == null) return "";
+    if (delimiter == null || delimiter.isEmpty()) return source;
+    int at = source.indexOf(delimiter);
+    return at >= 0 ? source.substring(0, at) : source;
+  }
+
+  /**
+   * STRING ... INTO: transfers text starting at the 1-based pointer, stops at the end of the
+   * target, and leaves every other target position unchanged. Returns the updated pointer.
+   */
+  public static int stringInto(byte[] memory, int off, int len, int pointer, String text) {
+    if (pointer < 1 || pointer > len) return pointer;
+    String current = readAlpha(memory, off, len);
+    int count = Math.min(len - pointer + 1, text.length());
+    String next = current.substring(0, pointer - 1) + text.substring(0, count)
+        + current.substring(pointer - 1 + count);
+    writeAlpha(memory, off, len, next);
+    return pointer + count;
+  }
+
+  // ---- Intrinsic functions (GnuCOBOL 3.2 semantics) ----
+  private static final java.time.LocalDate INTRINSIC_EPOCH = java.time.LocalDate.of(1600, 12, 31);
+
+  public static BigDecimal fnMod(BigDecimal a, BigDecimal b) {
+    if (b.signum() == 0) return BigDecimal.ZERO;
+    return a.subtract(b.multiply(a.divide(b, 0, RoundingMode.FLOOR)));
+  }
+
+  public static BigDecimal fnRem(BigDecimal a, BigDecimal b) {
+    if (b.signum() == 0) return BigDecimal.ZERO;
+    return a.subtract(b.multiply(a.divide(b, 0, RoundingMode.DOWN)));
+  }
+
+  public static BigDecimal fnInteger(BigDecimal x) { return x.setScale(0, RoundingMode.FLOOR); }
+
+  public static BigDecimal fnIntegerPart(BigDecimal x) { return x.setScale(0, RoundingMode.DOWN); }
+
+  /** TEST-DATE-YYYYMMDD: 0 valid, 1 bad year (1601-9999), 2 bad month, 3 bad day. */
+  private static int testDate(BigDecimal value) {
+    long v = value.setScale(0, RoundingMode.DOWN).longValue();
+    int y = (int) (v / 10000), m = (int) (v / 100 % 100), d = (int) (v % 100);
+    if (v < 0 || y < 1601 || y > 9999) return 1;
+    if (m < 1 || m > 12) return 2;
+    if (d < 1 || d > java.time.YearMonth.of(y, m).lengthOfMonth()) return 3;
+    return 0;
+  }
+
+  public static BigDecimal fnTestDateYyyymmdd(BigDecimal value) { return BigDecimal.valueOf(testDate(value)); }
+
+  /** INTEGER-OF-DATE: days since 1600-12-31; 0 for an invalid date. */
+  public static BigDecimal fnIntegerOfDate(BigDecimal value) {
+    if (testDate(value) != 0) return BigDecimal.ZERO;
+    long v = value.setScale(0, RoundingMode.DOWN).longValue();
+    java.time.LocalDate date = java.time.LocalDate.of((int) (v / 10000), (int) (v / 100 % 100), (int) (v % 100));
+    return BigDecimal.valueOf(date.toEpochDay() - INTRINSIC_EPOCH.toEpochDay());
+  }
+
+  /** DATE-OF-INTEGER: YYYYMMDD for day 1 (1601-01-01) .. 3067671 (9999-12-31); 0 otherwise. */
+  public static BigDecimal fnDateOfInteger(BigDecimal value) {
+    long n = value.setScale(0, RoundingMode.DOWN).longValue();
+    if (n < 1 || n > 3067671) return BigDecimal.ZERO;
+    java.time.LocalDate date = INTRINSIC_EPOCH.plusDays(n);
+    return BigDecimal.valueOf(date.getYear() * 10000L + date.getMonthValue() * 100L + date.getDayOfMonth());
+  }
+
+  /**
+   * TEST-NUMVAL / TEST-NUMVAL-C: 0 when the text is a valid NUMVAL(-C) argument, otherwise the
+   * 1-based position of the first invalid character, or length + 1 when no digit was found.
+   */
+  public static BigDecimal fnTestNumval(String s, boolean currency) {
+    int n = s.length();
+    int i = 0;
+    while (i < n && s.charAt(i) == ' ') i++;
+    // leading section: spaces, at most one sign and (NUMVAL-C) currency symbols, in any order
+    boolean leadSign = false;
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c == ' ') i++;
+      else if ((c == '+' || c == '-') && !leadSign) { leadSign = true; i++; }
+      else if (currency && c == '$') i++;
+      else break;
+    }
+    boolean digits = false;
+    boolean dot = false;
+    while (i < n) {
+      char c = s.charAt(i);
+      if (c >= '0' && c <= '9') { digits = true; i++; }
+      else if (c == '.' && !dot) { dot = true; i++; }
+      else if (currency && c == ',' && !dot && digits) {
+        // a grouping comma may not be followed directly by another comma or the decimal point
+        if (i + 1 < n && (s.charAt(i + 1) == ',' || s.charAt(i + 1) == '.')) return BigDecimal.valueOf(i + 2);
+        i++;
+      }
+      else break;
+    }
+    if (!digits) return BigDecimal.valueOf(i < n ? i + 1 : n + 1);
+    while (i < n && s.charAt(i) == ' ') i++;
+    if (i == n) return BigDecimal.ZERO;
+    if (!leadSign) {
+      char c = s.charAt(i);
+      if (c == '+' || c == '-') i++;
+      else if (s.startsWith("CR", i) || s.startsWith("DB", i)) i += 2;
+      else if (c == 'C' || c == 'D') return BigDecimal.valueOf(i + 2);
+      else return BigDecimal.valueOf(i + 1);
+      while (i < n && s.charAt(i) == ' ') i++;
+      if (i == n) return BigDecimal.ZERO;
+    }
+    return BigDecimal.valueOf(i + 1);
+  }
+
+  /** An intrinsic the translator does not implement: traced, value unknown (zero). */
+  public static BigDecimal unhandledNumeric(HostEnv env, String file, int line, String text) {
+    env.unhandled(file, line, text);
+    return BigDecimal.ZERO;
+  }
+
+  /** An alphanumeric intrinsic the translator does not implement: traced, argument passed through. */
+  public static String unhandledAlpha(HostEnv env, String file, int line, String text, String value) {
+    env.unhandled(file, line, text);
+    return value;
   }
 
   public static BigDecimal numericFromAlpha(String value) {
@@ -6254,7 +6745,13 @@ public interface ProgramContract {
 
 final class ProgramContext {
   public final Map<String, byte[]> linkage = new LinkedHashMap<>();
+  /** WORKING-STORAGE; reuse the context across calls to model one COBOL run unit. */
   public final Map<String, byte[]> storage = new LinkedHashMap<>();
+  /** INDEXED BY index values; persist across calls together with storage. */
+  public final Map<String, Integer> indexes = new LinkedHashMap<>();
+  /** Statement budget per call; exceeding it stops execution and sets stepBudgetExhausted. */
+  public int maxSteps = 25000;
+  public boolean stepBudgetExhausted;
   public int returnCode;
   public HostEnv env = new HostEnv(1L);
 
@@ -7184,7 +7681,7 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
 
     static int run(String[] args) {
       if (args.length < 2) {
-        System.out.println("disk-run usage: --disk-run stage0|candidate [--file SELECT=PATH]... [--line-seq SELECT]... [--arg NAME=HEX]... [--stdout FILE] [--current-date VALUE]");
+        System.out.println("disk-run usage: --disk-run stage0|candidate [--file SELECT=PATH]... [--line-seq SELECT]... [--arg NAME=HEX]... [--stdout FILE] [--current-date VALUE] [--max-steps N]");
         return 2;
       }
       String mode = args[1];
@@ -7193,6 +7690,7 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
       Map<String, String> hexArgs = new LinkedHashMap<>();
       String stdoutPath = null;
       String currentDate = null;
+      int maxSteps = 100_000_000;
       for (int i = 2; i < args.length; i++) {
         if ("--file".equals(args[i]) && i + 1 < args.length) {
           String spec = args[++i];
@@ -7208,6 +7706,8 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
           stdoutPath = args[++i];
         } else if ("--current-date".equals(args[i]) && i + 1 < args.length) {
           currentDate = args[++i];
+        } else if ("--max-steps".equals(args[i]) && i + 1 < args.length) {
+          maxSteps = Integer.parseInt(args[++i]);
         }
       }
 
@@ -7222,6 +7722,8 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
           for (int i = 0; i < Math.min(target.length, incoming.length); i++) target[i] = incoming[i];
         }
       }
+      // a real run gets a large statement budget; running out is an error, not a silent stop
+      ctx.maxSteps = maxSteps;
       DiskHostEnv env = new DiskHostEnv(files, lineSeq);
       if (currentDate != null) env.setCurrentDate(currentDate);
       ctx.env = env;
@@ -7247,6 +7749,10 @@ const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
         }
       } else {
         System.out.print(displayText);
+      }
+      if (ctx.stepBudgetExhausted) {
+        System.out.println("disk-run error=step-budget-exhausted max-steps=" + maxSteps);
+        return 1;
       }
       System.out.println("RETURN_CODE=" + ctx.returnCode);
       return Math.max(0, Math.min(255, ctx.returnCode));

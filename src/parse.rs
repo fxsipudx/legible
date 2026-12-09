@@ -18,6 +18,7 @@ pub fn analyze(mut expanded: ExpandedSource, input_path: PathBuf) -> Program {
     let program_id = id_pos
         .and_then(|pos| find_program_id(&tokens, pos))
         .unwrap_or_else(|| "UNKNOWN".to_string());
+    let is_initial = id_pos.is_some_and(|pos| program_is_initial(&tokens, pos));
 
     let data_items = parse_data_items(&tokens, &token_files, data_pos, proc_pos);
 
@@ -45,6 +46,7 @@ pub fn analyze(mut expanded: ExpandedSource, input_path: PathBuf) -> Program {
     Program {
         evidence_lines: expanded.evidence_lines,
         program_id,
+        is_initial,
         path: input_path,
         source_format: expanded.source_format,
         physical_lines: expanded.physical_lines,
@@ -81,6 +83,23 @@ fn find_program_id(tokens: &[Token], id_pos: usize) -> Option<String> {
         }
     }
     None
+}
+
+/// True when the PROGRAM-ID paragraph declares `[IS] INITIAL [PROGRAM]`.
+fn program_is_initial(tokens: &[Token], id_pos: usize) -> bool {
+    let end = tokens.len().min(id_pos + 80);
+    let Some(id) = (id_pos..end).find(|&i| tokens[i].text == "PROGRAM-ID") else {
+        return false;
+    };
+    let mut j = id + 1;
+    while j < end && tokens[j].text == "." {
+        j += 1;
+    }
+    // skip the program name, then scan its clauses up to the closing period
+    tokens[(j + 1).min(end)..end]
+        .iter()
+        .take_while(|token| token.text != ".")
+        .any(|token| token.text == "INITIAL")
 }
 
 fn parse_data_items(
@@ -143,8 +162,14 @@ fn parse_data_items(
                             for (token_pos, token) in line_tokens.iter().enumerate().skip(2) {
                                 if token.text == "PIC" || token.text == "PICTURE" {
                                     let mut parts = Vec::new();
-                                    for next in line_tokens.iter().skip(token_pos + 1) {
-                                        if next.text == "." {
+                                    let rest = &line_tokens[token_pos + 1..];
+                                    for (k, next) in rest.iter().enumerate() {
+                                        // a period glued to further picture characters
+                                        // (`9.99-`) is a decimal point, not the end
+                                        let glued = rest.get(k + 1).is_some_and(|after| {
+                                            after.line == next.line && after.col == next.col + 1
+                                        });
+                                        if next.text == "." && !glued {
                                             break;
                                         }
                                         parts.push(next.text.as_str());
