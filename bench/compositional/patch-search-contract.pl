@@ -13,7 +13,7 @@ local $/; my $src = <STDIN>;
 $src =~ s{(    fuzzLinkage\(ctx, seed, validOnly\);\n(?:    if \(System\.getenv\("[A-Z]+_CONTRACT"\)[^\n]*\n)*)}{$1    if (System.getenv("SEARCH_CONTRACT") != null) applySearch(ctx, seed);\n} or die "anchor1";
 $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boolean validOnly\) \{)}{  /** Smallest |a - b| logged at comparison site, or null if the oracle never reached it. */
   private static BigDecimal siteDistance(ProgramContext input, int site, java.util.Set<Integer> reached) {
-    ProgramContext probe = copyInputContext(input);
+    ProgramContext probe = probeContext(input);
     java.util.List<BigDecimal> log = new java.util.ArrayList<>();
     java.util.List<Integer> sites = new java.util.ArrayList<>();
     CobolRuntime.CMPLOG = log;
@@ -33,7 +33,7 @@ $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boo
   private static BigDecimal readScalar(byte[] buffer, int field) {
     int off = F_OFF[field];
     return F_USAGE[field] == 0
-        ? CobolRuntime.readDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false)
+        ? CobolRuntime.readDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], (F_SIGN_MODE[field] & 1) != 0, (F_SIGN_MODE[field] & 2) != 0)
         : CobolRuntime.readComp3(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field]);
   }
 
@@ -78,4 +78,22 @@ $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boo
   }
 
 $1} or die "anchor2";
+my $probe_helpers = <<'JAVA';
+  /** Oracle run-unit state while a sequence runs (null otherwise); probes start from it. */
+  static Map<String, byte[]> RUN_UNIT_STORAGE;
+  static Map<String, Integer> RUN_UNIT_INDEXES;
+
+  /** A probe copy of the prepared input that also carries the oracle's run-unit state. */
+  static ProgramContext probeContext(ProgramContext ctx) {
+    ProgramContext probe = copyInputContext(ctx);
+    if (RUN_UNIT_STORAGE != null) {
+      for (Map.Entry<String, byte[]> e : RUN_UNIT_STORAGE.entrySet()) probe.storage.put(e.getKey(), e.getValue().clone());
+      probe.indexes.putAll(RUN_UNIT_INDEXES);
+    }
+    return probe;
+  }
+
+JAVA
+$src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boolean validOnly\) \{)}{$probe_helpers$1} or die "helpers" unless $src =~ /RUN_UNIT_STORAGE/;
+
 print $src;

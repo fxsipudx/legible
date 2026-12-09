@@ -58,7 +58,7 @@ $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boo
         if (Math.floorMod(x, 100L) < 15) {
           int off = F_OFF[field];
           BigDecimal value = F_USAGE[field] == 0
-              ? CobolRuntime.readDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], false, false)
+              ? CobolRuntime.readDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], (F_SIGN_MODE[field] & 1) != 0, (F_SIGN_MODE[field] & 2) != 0)
               : CobolRuntime.readComp3(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field]);
           long step = new long[] {-1, 1, 2, 3}[(int) Math.floorMod(x >>> 8, 4L)];
           writeNumeric(buffer, field, value.add(BigDecimal.valueOf(step).movePointLeft(Math.max(0, F_SCALE[field]))));

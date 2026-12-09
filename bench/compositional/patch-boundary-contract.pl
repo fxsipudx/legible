@@ -13,7 +13,7 @@ $src =~ s{(    fuzzLinkage\(ctx, seed, validOnly\);\n(?:    if \(System\.getenv\
 $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boolean validOnly\) \{)}{  private static void applyBoundary(ProgramContext ctx, long seed) {
     long x = HostEnv.mix(seed ^ 0xb0d4L);
     if (Math.floorMod(x, 100L) >= 50) return;
-    ProgramContext probe = copyInputContext(ctx);
+    ProgramContext probe = probeContext(ctx);
     java.util.List<BigDecimal> log = new java.util.ArrayList<>();
     CobolRuntime.CMPLOG = log;
     try { new Stage0Program().execute(probe); } catch (Throwable ignored) { }
@@ -37,4 +37,22 @@ $src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boo
   }
 
 $1} or die "anchor2";
+my $probe_helpers = <<'JAVA';
+  /** Oracle run-unit state while a sequence runs (null otherwise); probes start from it. */
+  static Map<String, byte[]> RUN_UNIT_STORAGE;
+  static Map<String, Integer> RUN_UNIT_INDEXES;
+
+  /** A probe copy of the prepared input that also carries the oracle's run-unit state. */
+  static ProgramContext probeContext(ProgramContext ctx) {
+    ProgramContext probe = copyInputContext(ctx);
+    if (RUN_UNIT_STORAGE != null) {
+      for (Map.Entry<String, byte[]> e : RUN_UNIT_STORAGE.entrySet()) probe.storage.put(e.getKey(), e.getValue().clone());
+      probe.indexes.putAll(RUN_UNIT_INDEXES);
+    }
+    return probe;
+  }
+
+JAVA
+$src =~ s{(  private static void fuzzLinkage\(ProgramContext ctx, long seed, boolean validOnly\) \{)}{$probe_helpers$1} or die "helpers" unless $src =~ /RUN_UNIT_STORAGE/;
+
 print $src;

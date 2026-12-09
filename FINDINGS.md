@@ -311,7 +311,7 @@ Question: if a Java candidate passes `verify-java` in isolation, does the progra
 
 Method: 159 mechanical mutants of `CTRRULE.cbl` (relational swaps, literal/constant +1, Y/N flips, statement deletion); all compiled under GnuCOBOL 3.2 (BDB). Each mutant's Java candidate is `legible translate` of the mutated COBOL. Four judges per mutant: the bank's own `UTCTRRUL` unit tests under cobc; the isolated cage (stock mock and fuzzer, 2,000 runs); a coupled cage (2,000 runs, `CALL 'DATEUTIL'` routed to a hand-written callee that is byte-identical to cobc on 13 edge-case vectors, plus two upstream input contracts: valid business dates, and 1–4 cash items drawn from the bank's real input-day amounts); and a full EOD run with the mutant swapped in, compared byte-exact over 61 logical output sections (BDB masters dumped as sorted records, wall-clock times masked). Two baseline EOD runs are identical; the unmutated control passes all four judges.
 
-Of 159 mutants, **114 change real EOD output** (CTR filing file `ctrfile.dat` in all 114; alerts, `ctrscan.rpt` and the EOD control report in most; 6 crash EOD and change 36 downstream sections including GL, loans and statements).
+Of 159 mutants, **114 change real EOD output** (the CTR filing file `ctrfile.dat` in 92 of them and only the CTR scan report `ctrscan.rpt` in the other 22; alerts and the EOD control report in most; 6 crash EOD and change 41 downstream sections including GL, loans and statements).
 
 | judge | EOD-changing mutants caught (of 114) |
 |---|---:|
@@ -340,7 +340,7 @@ Limits: one module and one input day; mechanical mutants rather than real agent 
 
 ### Sequential cage: closing the cross-call gap
 
-Two harness-level changes (`bench/compositional/persist-storage.pl`, `patch-sequence.pl`), applied identically to oracle and candidate: generated `execute()` initialises `WORKING-STORAGE` only when storage is empty (COBOL run-unit semantics), and `SEQUENCE=K` makes each fuzz run K successive calls against one persistent storage, with fresh linkage per call and a full comparison after every call. Same contracts and callee as the coupled cage; K = 4.
+At this point the sequential cage used two harness-level changes (`patch-sequence.pl`, and `persist-storage.pl`, which was later removed when the translator took over run-unit state; see "Run-unit state fixed in the translator"), applied identically to oracle and candidate: generated `execute()` initialises `WORKING-STORAGE` only when storage is empty (COBOL run-unit semantics), and `SEQUENCE=K` makes each fuzz run K successive calls against one persistent storage, with fresh linkage per call and a full comparison after every call. Same contracts and callee as the coupled cage; K = 4.
 
 | judge | EOD-changing mutants caught (of 114) |
 |---|---:|
@@ -398,14 +398,14 @@ Across both modules (268 mutants, 192 changing EOD output): the isolated cage ca
 
 Grouped fields move together, so upstream invariants hold. Each group also has an invalid class, drawn 15% of the time the group is replaced: an unknown code, a wrong direction, an unknown product, a GL not in the chart.
 
-Building it exposed a second Stage-0 state bug. Serial `SEARCH` codegen (`src/java.rs`, `for (int pos = 1; ...)`) always restarts at entry 1, while COBOL's serial `SEARCH` starts at the index's current value; and `INDEXED BY` values live in a per-call `ExecState` map, so they never persist between CALLs either. Mutant `063` deletes `SET GLC-IDX TO 1`: under cobc, a second override lookup in the same run unit starts mid-table and returns reason `SOVR` (`bench/compositional/XGLD.cbl`: overrides `2010` then `1010`), but Stage-0 reference and candidate both restart at 1 and agree. `persist-storage.pl` now also persists index values and starts serial `SEARCH` from the current index. 51 of 546 core-banking programs use `SEARCH`. CTRRULE results are unchanged by this patch (checked on `000`, `019`, `139`).
+Building it exposed a second Stage-0 state bug. Serial `SEARCH` codegen (`src/java.rs`, `for (int pos = 1; ...)`) always restarts at entry 1, while COBOL's serial `SEARCH` starts at the index's current value; and `INDEXED BY` values live in a per-call `ExecState` map, so they never persist between CALLs either. Mutant `063` deletes `SET GLC-IDX TO 1`: under cobc, a second override lookup in the same run unit starts mid-table and returns reason `SOVR` (`bench/compositional/XGLD.cbl`: overrides `2010` then `1010`), but Stage-0 reference and candidate both restart at 1 and agree. At the time, `persist-storage.pl` was extended to persist index values and start serial `SEARCH` from the current index; both behaviours later moved into the translator. 51 of 546 core-banking programs use `SEARCH`. CTRRULE results are unchanged by this patch (checked on `000`, `019`, `139`).
 
 GLDERIVE, recorded + domain contract, 109 mutants:
 
 | judge | EOD-changing mutants caught (of 78) | all mutants caught (of 109) |
 |---|---:|---:|
-| isolated cage | 19 | 31 |
-| unit tests | 53 | 66 |
+| isolated cage | 19 | 35 |
+| unit tests | 53 | 65 |
 | coupled cage | 78 | 108 |
 | **sequential cage** | **78** | **109** |
 
@@ -521,7 +521,7 @@ CTRRULE (`results/2026-12-09-ctrrule-generic/`), compile, unit-test and EOD colu
 | hand-tuned contracts | 114 | 142 |
 | **generic, automatic** | **114** | **152** |
 
-The generic configuration catches 14 mutants the hand-tuned one missed (invalid debit/credit codes, an item count of 101, exact thresholds) and misses 4 it caught (`114`, `117`, `119`, `120`). Those 4 need one call in which cash in and cash out each exceed $10,000; the generic contract reaches that combination at run 7,876, so with 10,000 runs it catches them, but not within the 2,000-run budget used throughout this benchmark. The other 3 sequential-cage survivors are equivalent: `061` and `079` change `WS-FOUND = 'Y'` to `> 'Y'` in a loop exit, which can never be true and only lets the search loop run to its normal bound with the same result; `155` sets an exempt status that is already `N`.
+The generic configuration catches 14 mutants the hand-tuned one missed (invalid debit/credit codes, an item count of 101, exact thresholds) and misses 4 it caught (`114`, `117`, `119`, `120`). Those 4 need one call in which cash in and cash out each exceed $10,000; the generic contract reaches that combination within 10,000 runs but not within the 2,000-run budget used throughout this benchmark (with the final configuration, run 6,860; `results/2026-12-09-ctrrule-generic/budget-10000.tsv`). The other 3 sequential-cage survivors are equivalent: `061` and `079` change `WS-FOUND = 'Y'` to `> 'Y'` in a loop exit, which can never be true and only lets the search loop run to its normal bound with the same result; `155` sets an exempt status that is already `N`.
 
 PAYLIMIT re-run with the revised recorded contract and recorded + domain + boundary as its default: identical to the committed boundary run on every row (142 of 145; 42 of 42 EOD-changing). GLDERIVE's linkage prefix has no numeric fields or tables, so the revision does not change its inputs.
 
@@ -529,8 +529,8 @@ PAYLIMIT re-run with the revised recorded contract and recorded + domain + bound
 
 | judge | EOD-changing caught (of 234) | all mutants caught (of 413) |
 |---|---:|---:|
-| isolated `verify-java` cage | 68 (29%) | 153 (37%) |
-| the bank's unit tests | 188 (80%) | 253 (61%) |
+| isolated `verify-java` cage | 68 (29%) | 157 (38%) |
+| the bank's unit tests | 188 (80%) | 252 (61%) |
 | **sequential cage, automatic contracts** | **234 (100%)** | **403 (98%)** |
 
 The 10 sequential-cage survivors are 4 equivalent mutants (`CTRRULE 061, 079, 155`, `PAYLIMIT 020`), 4 that need more than the 2,000-run budget (`CTRRULE 114–120`), and 2 whose boundary is a function of several inputs (`PAYLIMIT 001`, age from two dates; `PAYLIMIT 082`, computed limit against a cap).
@@ -551,9 +551,29 @@ Results with recorded + domain + boundary + search contracts (`results/2026-12-0
 - PAYLIMIT: exactly one verdict changes: `001` is now caught (the search finds an open date exactly 30 days before the business date). 143 of 145; the survivors are the two equivalent mutants `020` and `082`.
 - CTRRULE (generic configuration): unchanged at 152 of 159. The four budget survivors `114`–`120` need cash in and cash out each above $10,000 in one call. That is a compound condition to satisfy rather than an equality to reach, over item amounts inside the `OCCURS` table, which the search does not step.
 
-**Three modules, automatic configuration, sequential cage:** 234 of 234 EOD-changing mutants, 404 of 413 overall. Of the 9 survivors, 5 are equivalent (`CTRRULE 061, 079, 155`, `PAYLIMIT 020, 082`) and 4 are the CTRRULE compound-condition cases, which the same contracts reach at run 7,876. Every non-equivalent mutant is caught within 10,000 runs; 404 of the 408 non-equivalent mutants (99.0%) within the 2,000-run budget.
+**Three modules, automatic configuration, sequential cage:** 234 of 234 EOD-changing mutants, 404 of 413 overall. Of the 9 survivors, 5 are equivalent (`CTRRULE 061, 079, 155`, `PAYLIMIT 020, 082`) and 4 are the CTRRULE compound-condition cases, which the same contracts reach at run 6,860 (`results/2026-12-09-ctrrule-generic/budget-10000.tsv`). Every non-equivalent mutant is caught within 10,000 runs; 404 of the 408 non-equivalent mutants (99.0%) within the 2,000-run budget.
 
 Next: condition-satisfying search over repeated-table fields (an objective that makes a compound condition true, not just an operand equal), which would bring the four remaining mutants inside the standard budget.
+
+### Review fixes (2026-12-09)
+
+An external review of PRs #1 and #2 found bugs in both the translator and the harness, and count errors in this document. Each claim was checked before anything was changed.
+
+Harness:
+
+- **Sequence mode wiped Java instance state.** `patch-sequence.pl` created a new `Stage0Program` and `CandidateProgram` for every call. Every candidate judged so far was a translated Stage-0 program that keeps all state in the context, so no verdict depended on it, but a hand-written candidate that keeps state in a Java field would have had it reset for free, and the sequential cage would miss exactly the cross-call bug it exists to catch. Each sequence now uses one oracle instance, one candidate instance and one `HostEnv` per side. `field-state-check.sh` demonstrates it on PAYLIMIT: a candidate whose Java field corrupts output from the second call on passed 2,000 of 2,000 runs with the previous patch and is now caught at the second call; a candidate whose field is harmless passes (`results/2026-12-09-paylimit-search/field-state-check.tsv`).
+- **Boundary and search probes ignored run-unit state.** On calls 2..K of a sequence they probed the oracle from empty storage. They now start from a copy of the oracle's current run-unit state (`probeContext`).
+- **Sign-separate fields.** The recorded and search contracts, and the generated harness's own fuzz writer, read and wrote `SIGN LEADING/TRAILING SEPARATE` fields as embedded-sign numbers; they now use the field's sign mode.
+
+Translator (also in PR #1): LOCAL-STORAGE had become persistent along with WORKING-STORAGE and is now initialised on every call; `NUMVAL` and `NUMVAL-C` used a numeric read that lost `CR`/`DB` and trailing signs and stopped at spaces, and now follow GnuCOBOL (identical on 20,000 random strings); the step budget flagged a call that finished in exactly `maxSteps` steps and the flag stuck across reused contexts. Each has a regression test that fails on the previous commit.
+
+All three modules were re-run with the corrected harness and translator. The regenerated `results.tsv` files are byte-identical to the committed ones, so every number above stands.
+
+Corrections to this document: the GLDERIVE domain run's isolated cage caught 35 mutants overall and the unit tests 65 (31 and 66 were stated), which makes the three-module totals 157 and 252 (153 and 253 were stated); CTRRULE's EOD-changing mutants change `ctrfile.dat` in 92 of 114 cases, not all, and the 6 crashing mutants change 41 sections, not 36; the "run 7,876" figure had no committed artifact and is replaced by the measured `budget-10000.tsv`; and paragraphs written while `persist-storage.pl` existed now say it was later removed.
+
+Not changed, and why: `CobolRuntime.CMPLOG` is a static, unsynchronised list, which is safe because the harness runs single-threaded and only one oracle probe logs at a time; comparison site ids share the generator's temporary-name counter, so they are unique but not contiguous, which is all the search needs.
+
+Open points from the review, not yet done: the module configurations still name fields by byte offset and seed-file column number, which `layout.rs` could derive by field name; the compositional contracts live in Perl patches rather than in `legible verify-java` itself (so `--black-box` does not get them); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline.
 
 ## What pure determinism already covers
 
