@@ -457,7 +457,9 @@ Two more silent-wrong-output bugs found while testing intrinsics:
 
 All 42 tests pass; `verify-java` still passes on CardDemo 44/44 and GenApp 31/31; re-judged benchmark rows match the committed results.
 
-Still open: `STRING` compiles only the sources before the first `DELIMITED` phrase.
+### STRING fixed in the translator
+
+`STRING` used only the sources ahead of the first `DELIMITED` phrase, ignored the delimiter, and overwrote the whole target with space padding. 130 STRING statements in core-banking and CardDemo have more than one phrase, so every one of them dropped text. Now every phrase is concatenated, each source is cut at the first occurrence of its delimiter (`SIZE` takes it whole), text is transferred from the pointer and stops at the end of the target, the rest of the target is left unchanged, and `WITH POINTER` is read and updated. `ON OVERFLOW` branches (none in the corpora) are reported as unhandled rather than dropped. A quoted `','` is now a literal in `STRING` and `DISPLAY` operand lists, not a separator. Test `string_statement_matches_cobc` covers multiple phrases, literal, identifier, figurative, multi-character and absent delimiters, an unfilled target, truncation, pointer continuation and an out-of-range pointer; it matches GnuCOBOL 3.2 and fails on the previous translator.
 
 Next: the domain contract for CTRRULE (its dates and amounts are hand-picked).
 

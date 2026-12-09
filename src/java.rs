@@ -5503,17 +5503,42 @@ impl<'a> Gen<'a> {
             self.emit_compile_unknown(tokens, out, indent);
             return;
         };
-        let source_end = position_of(tokens, "DELIMITED").unwrap_or(into);
-        let operands = split_display_operands(&tokens[1..source_end]);
+        // Phrases: `src... DELIMITED [BY] {SIZE | delimiter}`, repeated. Each source is cut at
+        // the first occurrence of its phrase's delimiter; all phrases are concatenated.
         let mut parts = Vec::new();
-        for operand in operands {
-            if operand
-                .first()
-                .is_some_and(|token| token.text == "DELIMITED")
-            {
-                break;
+        let mut rest = &tokens[1..into];
+        while !rest.is_empty() {
+            let delimited = position_of(rest, "DELIMITED").unwrap_or(rest.len());
+            let sources = split_display_operands(&rest[..delimited]);
+            let mut delimiter = "null".to_string();
+            let mut consumed = delimited;
+            if delimited < rest.len() {
+                let mut after = delimited + 1;
+                if rest.get(after).is_some_and(|token| token.text == "BY") {
+                    after += 1;
+                }
+                while rest
+                    .get(after)
+                    .is_some_and(|token| token.text == "," && token.kind != TokenKind::StringLit)
+                {
+                    after += 1;
+                }
+                let operand = split_display_operands(&rest[after..])
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                if !(operand.len() == 1 && operand[0].text == "SIZE") {
+                    delimiter = self.string_expr(&operand);
+                }
+                consumed = after + operand.len().max(1);
             }
-            parts.push(self.string_expr(&operand));
+            for source in sources {
+                let value = self.string_expr(&source);
+                parts.push(format!(
+                    "CobolRuntime.stringDelimited({value}, {delimiter})"
+                ));
+            }
+            rest = &rest[consumed.min(rest.len())..];
         }
         let text = if parts.is_empty() {
             "\"\"".into()
@@ -5521,12 +5546,42 @@ impl<'a> Gen<'a> {
             parts.join(" + ")
         };
         let target_tokens = &tokens[into + 1..];
-        let end = position_of(target_tokens, "WITH").unwrap_or(target_tokens.len());
+        let pointer = position_of(target_tokens, "POINTER");
+        let end = position_of(target_tokens, "WITH")
+            .or(pointer)
+            .or_else(|| position_of(target_tokens, "ON"))
+            .or_else(|| position_of(target_tokens, "OVERFLOW"))
+            .unwrap_or(target_tokens.len());
+        if position_of(target_tokens, "OVERFLOW").is_some() {
+            // ON OVERFLOW branches are not modelled: report them rather than drop them
+            self.emit_compile_unknown(target_tokens, out, indent);
+        }
         let mut cursor = RefCursor::new(&target_tokens[..end]);
-        if let Some(reference) = parse_dataref(&mut cursor) {
-            if let Some(access) = self.resolve_access(&reference) {
-                let statement = self.write_string_stmt(&access, &text);
-                let _ = writeln!(out, "{pad}{statement}");
+        let Some(access) = parse_dataref(&mut cursor).and_then(|r| self.resolve_access(&r)) else {
+            self.emit_compile_unknown(tokens, out, indent);
+            return;
+        };
+        let pointer_tokens = pointer.map(|p| {
+            let after = &target_tokens[p + 1..];
+            let mut cursor = RefCursor::new(after);
+            let _ = parse_dataref(&mut cursor);
+            after[..cursor.pos.max(1).min(after.len())].to_vec()
+        });
+        let start = match &pointer_tokens {
+            Some(ptr) => format!("({}).intValue()", self.numeric_expr(ptr)),
+            None => "1".into(),
+        };
+        let call = format!(
+            "CobolRuntime.stringInto({}, {}, {}, {start}, {text})",
+            access.mem, access.offset, access.len
+        );
+        match pointer_tokens {
+            Some(ptr) => {
+                let updated = format!("java.math.BigDecimal.valueOf({call})");
+                self.emit_store_numeric(&ptr, &updated, false, out, indent);
+            }
+            None => {
+                let _ = writeln!(out, "{pad}{call};");
             }
         }
     }
@@ -5624,7 +5679,10 @@ fn split_display_operands(tokens: &[Token]) -> Vec<Vec<Token>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < tokens.len() {
-        if tokens[pos].text == "," || tokens[pos].text == "UPON" || tokens[pos].text == "WITH" {
+        // separator commas and keywords, but not a quoted ',' literal
+        if tokens[pos].kind != TokenKind::StringLit
+            && (tokens[pos].text == "," || tokens[pos].text == "UPON" || tokens[pos].text == "WITH")
+        {
             pos += 1;
             continue;
         }
@@ -6134,6 +6192,28 @@ public final class CobolRuntime {
     }
     if (creditDebit) out.append(negative ? pattern.substring(body) : "  ");
     writeAlpha(memory, off, out.length(), out.toString());
+  }
+
+  /** One STRING source with its DELIMITED phrase; a null delimiter means DELIMITED BY SIZE. */
+  public static String stringDelimited(String source, String delimiter) {
+    if (source == null) return "";
+    if (delimiter == null || delimiter.isEmpty()) return source;
+    int at = source.indexOf(delimiter);
+    return at >= 0 ? source.substring(0, at) : source;
+  }
+
+  /**
+   * STRING ... INTO: transfers text starting at the 1-based pointer, stops at the end of the
+   * target, and leaves every other target position unchanged. Returns the updated pointer.
+   */
+  public static int stringInto(byte[] memory, int off, int len, int pointer, String text) {
+    if (pointer < 1 || pointer > len) return pointer;
+    String current = readAlpha(memory, off, len);
+    int count = Math.min(len - pointer + 1, text.length());
+    String next = current.substring(0, pointer - 1) + text.substring(0, count)
+        + current.substring(pointer - 1 + count);
+    writeAlpha(memory, off, len, next);
+    return pointer + count;
   }
 
   // ---- Intrinsic functions (GnuCOBOL 3.2 semantics) ----

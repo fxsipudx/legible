@@ -2196,3 +2196,113 @@ fn step_budget_exhaustion_is_reported_not_silent() {
         "{capped_stdout}"
     );
 }
+
+/// STRING: every DELIMITED phrase is concatenated (each source cut at its delimiter, SIZE takes
+/// it whole), the target is not space-filled, transfer stops at the end of the target, and
+/// WITH POINTER is read and updated. Before, only the sources ahead of the first DELIMITED were
+/// used and the target was padded. A quoted comma is a literal, not a separator. Expected
+/// output is GnuCOBOL 3.2.
+#[test]
+fn string_statement_matches_cobc() {
+    let dir = temp_dir("string-stmt");
+    let program = dir.join("STRTEST.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. STRTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  FIRST-NAME   PIC X(10) VALUE 'ADA'.
+       01  LAST-NAME    PIC X(12) VALUE 'LOVELACE'.
+       01  CITY         PIC X(15) VALUE 'LONDON, UK'.
+       01  CSV          PIC X(20) VALUE 'ALPHA;BETA;GAMMA'.
+       01  SEMI         PIC X VALUE ';'.
+       01  AMT          PIC 9(4) VALUE 42.
+       01  T            PIC X(24).
+       01  SHORT-T      PIC X(8).
+       01  PTR          PIC 99.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE ALL '*' TO T
+           STRING FIRST-NAME DELIMITED BY SPACE
+                  ' ' DELIMITED BY SIZE
+                  LAST-NAME DELIMITED BY SPACE
+                  ' OF ' DELIMITED BY SIZE
+                  CITY DELIMITED BY ','
+                  INTO T
+           DISPLAY '1[' T ']'
+           MOVE ALL '-' TO T
+           STRING CSV DELIMITED BY SEMI
+                  '|' AMT '|' DELIMITED BY SIZE
+                  CSV DELIMITED BY 'GAMMA'
+                  INTO T
+           DISPLAY '2[' T ']'
+           MOVE SPACES TO SHORT-T
+           STRING LAST-NAME FIRST-NAME DELIMITED BY SIZE INTO SHORT-T
+           DISPLAY '3[' SHORT-T ']'
+           MOVE ALL '.' TO T
+           MOVE 5 TO PTR
+           STRING 'AB' DELIMITED BY SIZE INTO T WITH POINTER PTR
+           DISPLAY '4[' T '] ' PTR
+           STRING FIRST-NAME DELIMITED BY SPACES INTO T
+               WITH POINTER PTR
+           DISPLAY '5[' T '] ' PTR
+           MOVE 30 TO PTR
+           STRING 'ZZ' DELIMITED BY SIZE INTO T WITH POINTER PTR
+           DISPLAY '6[' T '] ' PTR
+           MOVE ALL '#' TO T
+           STRING CITY DELIMITED BY 'XYZ' INTO T
+           DISPLAY '7[' T ']'
+           MOVE ALL '#' TO T
+           STRING '   LEAD' DELIMITED BY SPACE 'END' DELIMITED BY SIZE
+                  INTO T
+           DISPLAY '8[' T ']'
+           DISPLAY 'A' ',' 'B'
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate STRTEST failed");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unhandled=0"));
+    assert_success(&verify_java(&out_dir, 10, false), "verify STRTEST failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "1[ADA LOVELACE OF LONDON**]\n\
+2[ALPHA|0042|ALPHA;BETA;--]\n\
+3[LOVELACE]\n\
+4[....AB..................] 07\n\
+5[....ABADA...............] 10\n\
+6[....ABADA...............] 30\n\
+7[LONDON, UK     #########]\n\
+8[END#####################]\n\
+A,B\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("strtest-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile STRTEST failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native STRTEST failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+}
