@@ -9,6 +9,9 @@
 # Every cage run uses --standalone-candidate. Needs a prepared $OUT (setup.sh).
 set -uo pipefail
 . "$(cd "$(dirname "$0")/.." && pwd)/common.sh"
+# Same contract setup as judge.sh: CONF=AUTO discovers linkage, contracts and callees.
+auto_configure
+build_contract_args
 cand=$1; label=$2
 J=(); [ -n "${JAVAC:-}" ] && J+=(--javac "$JAVAC"); [ -n "${JAVA:-}" ] && J+=(--java "$JAVA")
 W="$OUT/judged/$label"; rm -rf "${W:?}"; mkdir -p "$W"
@@ -21,7 +24,7 @@ cage() { # $1 template, $2 name, rest: verify-java options; prints the status wi
 }
 g=$(cage "$OUT/cage-mock" graded --valid-only)
 i=$(cage "$OUT/cage-mock" isolated)
-c=$(cage "$OUT/cage-coupled" coupled "${CONTRACT_ARGS[@]}")
-s=$(cage "$OUT/cage-coupled" sequential "${CONTRACT_ARGS[@]}" --sequence 4)
+c=$(cage "$OUT/cage-coupled" coupled ${CONTRACT_ARGS[@]+"${CONTRACT_ARGS[@]}"})
+s=$(cage "$OUT/cage-coupled" sequential ${CONTRACT_ARGS[@]+"${CONTRACT_ARGS[@]}"} --sequence 4)
 e=$("$HERE/hybrid/hybrid.sh" "$cand" "$label" | cut -f2-)
 printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$MODULE" "$label" "$g" "$i" "$c" "$s" "$e"
