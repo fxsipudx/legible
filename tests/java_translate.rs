@@ -1644,6 +1644,146 @@ fn figurative_constants_88_thru_qualified_88_and_evaluate_zeros_match_cobc() {
     }
 }
 
+/// Subscripted level-88 condition names on an OCCURS table (here a REDEFINES of VALUE
+/// FILLERs, searched by index, as in the core-banking AML high-risk-country table) used to
+/// translate to the constant `(BigDecimal.ZERO).signum() != 0`: always false, never reported.
+#[test]
+fn subscripted_88_conditions_match_cobc_and_unresolved_conditions_are_reported() {
+    let dir = temp_dir("subscripted-88");
+    let program = dir.join("SUB88.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SUB88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  CTRY-VALUES.
+           05  FILLER PIC X(03) VALUE 'IRB'.
+           05  FILLER PIC X(03) VALUE 'NGG'.
+           05  FILLER PIC X(03) VALUE 'HTG'.
+       01  CTRY-TABLE REDEFINES CTRY-VALUES.
+           05  CTRY-ENTRY OCCURS 3 TIMES INDEXED BY CT-IDX.
+               10  CTRY-CODE        PIC X(02).
+               10  CTRY-LEVEL       PIC X(01).
+                   88  CTRY-BLACK   VALUE 'B'.
+                   88  CTRY-GREY    VALUE 'G'.
+       01  WS-I             PIC 9 VALUE 1.
+       01  WS-WANT          PIC X(02) VALUE 'NG'.
+       01  WS-RES           PIC X(8) VALUE ALL '-'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           SET CT-IDX TO 1
+           SEARCH CTRY-ENTRY
+               AT END CONTINUE
+               WHEN CTRY-CODE(CT-IDX) = WS-WANT
+                   IF CTRY-GREY(CT-IDX)
+                       MOVE 'G' TO WS-RES(1:1)
+                   END-IF
+                   IF NOT CTRY-BLACK (CT-IDX)
+                       MOVE 'N' TO WS-RES(2:1)
+                   END-IF
+           END-SEARCH
+           EVALUATE TRUE
+               WHEN CTRY-BLACK(WS-I)
+                   MOVE 'B' TO WS-RES(3:1)
+               WHEN OTHER
+                   MOVE 'X' TO WS-RES(3:1)
+           END-EVALUATE
+           IF CTRY-GREY(1) OR CTRY-GREY(3)
+               MOVE 'O' TO WS-RES(4:1)
+           END-IF
+           SET CTRY-GREY(1) TO TRUE
+           IF CTRY-GREY(WS-I) AND CTRY-LEVEL(2) = 'G'
+               MOVE 'S' TO WS-RES(5:1)
+           END-IF
+           IF CTRY-BLACK(2)
+               MOVE 'W' TO WS-RES(6:1)
+           END-IF
+           DISPLAY "RES=" WS-RES "|" CTRY-VALUES
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate SUB88 failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unhandled=0"),
+        "unexpected unhandled: {stdout}"
+    );
+    let source = fs::read_to_string(out_dir.join("Stage0Program.java")).unwrap();
+    assert!(
+        !source.contains("ZERO).signum() != 0"),
+        "a condition was translated to a constant"
+    );
+    assert_success(&verify_java(&out_dir, 10, false), "verify SUB88 failed");
+
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, "RES=GNBOS---|IRGNGGHTG\n");
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("sub88-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile SUB88 failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native SUB88 failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), stage_text);
+    }
+
+    // A condition the translator cannot resolve is reported, not silently made false.
+    let unknown = dir.join("UNK88.CBL");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNK88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-RES           PIC X VALUE 'N'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF NO-SUCH-CONDITION(1)
+               MOVE 'Y' TO WS-RES
+           END-IF
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unk-out");
+    let output = translate(&unknown, &unknown_out);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("unhandled=0"),
+        "unresolved condition not reported: {stdout}"
+    );
+    let manifest = fs::read_to_string(unknown_out.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("condition NO-SUCH-CONDITION"),
+        "manifest does not name the unresolved condition: {manifest}"
+    );
+}
+
 #[test]
 fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_bypass() {
     let dir = temp_dir("audit-regressions");

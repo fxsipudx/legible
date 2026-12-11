@@ -2688,10 +2688,7 @@ impl<'a> Gen<'a> {
         if grouped {
             return part;
         }
-        if part.len() == 1
-            && part[0].kind == TokenKind::Word
-            && self.layout.resolve_condition(&part[0].text).is_some()
-        {
+        if self.condition_reference(&part).is_some() {
             return part;
         }
         if part
@@ -2767,10 +2764,8 @@ impl<'a> Gen<'a> {
         {
             return self.condition_expr(&tokens[1..tokens.len() - 1]);
         }
-        if tokens.len() == 1 && tokens[0].kind == TokenKind::Word {
-            if let Some(condition_index) = self.layout.resolve_condition(&tokens[0].text) {
-                return self.condition88_expr(condition_index);
-            }
+        if let Some((condition_index, reference)) = self.condition_reference(tokens) {
+            return self.condition88_expr(condition_index, reference.subscripts);
         }
         if let Some(class_index) = tokens
             .iter()
@@ -2856,6 +2851,19 @@ impl<'a> Gen<'a> {
                     base
                 };
             }
+            // Not a condition the translator understands. Report it, as for unhandled
+            // statements, instead of silently treating it as a numeric truth test (an
+            // unresolvable name reads as zero, which made the condition always false).
+            let resolvable = {
+                let mut cursor = RefCursor::new(tokens);
+                parse_dataref(&mut cursor).is_some_and(|reference| {
+                    cursor.pos == tokens.len() && self.resolve_access(&reference).is_some()
+                })
+            };
+            if !resolvable {
+                let site = self.note_unhandled_condition(tokens);
+                return format!("CobolRuntime.unhandledCondition(st.ctx.env, {site})");
+            }
             let value = self.numeric_expr(tokens);
             return format!("({}).signum() != 0", value);
         };
@@ -2900,10 +2908,41 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn condition88_expr(&mut self, condition_index: usize) -> String {
+    /// A level-88 condition-name reference, possibly subscripted or qualified:
+    /// `HRC-GREY-LIST`, `HRC-GREY-LIST(HRC-IDX)`, `X-OK OF REC (I, J)`.
+    fn condition_reference(&self, tokens: &[Token]) -> Option<(usize, DataRef)> {
+        let first = tokens.first()?;
+        if first.kind != TokenKind::Word {
+            return None;
+        }
+        let condition_index = self.layout.resolve_condition(&first.text)?;
+        let mut cursor = RefCursor::new(tokens);
+        let reference = parse_dataref(&mut cursor)?;
+        (cursor.pos == tokens.len() && reference.refmod.is_none())
+            .then_some((condition_index, reference))
+    }
+
+    fn note_unhandled_condition(&mut self, tokens: &[Token]) -> String {
+        let file = self.token_file(&tokens[0]);
+        let text = format!("condition {}", render_tokens(tokens));
+        self.unhandled.push(UnhandledStatement {
+            file: file.clone(),
+            line: tokens[0].line as usize,
+            text: text.clone(),
+        });
+        format!(
+            "{}, {}, {}",
+            java_string(&file),
+            tokens[0].line,
+            java_string(&text)
+        )
+    }
+
+    fn condition88_expr(&mut self, condition_index: usize, subscripts: Vec<Vec<Token>>) -> String {
         let condition = &self.layout.conditions[condition_index];
         let item_index = condition.item_index;
-        let reference = reference_for_item(self.layout, item_index);
+        let mut reference = reference_for_item(self.layout, item_index);
+        reference.subscripts = subscripts;
         let Some(access) = self.resolve_access(&reference) else {
             return "false".into();
         };
@@ -4273,7 +4312,8 @@ impl<'a> Gen<'a> {
             if truth {
                 let condition = &self.layout.conditions[condition_index];
                 let item = &self.layout.items[condition.item_index];
-                let parent_ref = reference_for_item(self.layout, item.id);
+                let mut parent_ref = reference_for_item(self.layout, item.id);
+                parent_ref.subscripts = reference.subscripts.clone();
                 if let Some(access) = self.resolve_access(&parent_ref) {
                     if let Some(first) = condition.values.first() {
                         let statement = initialization_value_statement(self, &access, &first.low);
@@ -6391,6 +6431,12 @@ public final class CobolRuntime {
   public static BigDecimal unhandledNumeric(HostEnv env, String file, int line, String text) {
     env.unhandled(file, line, text);
     return BigDecimal.ZERO;
+  }
+
+  /** A condition the translator could not resolve: traced, evaluates false. */
+  public static boolean unhandledCondition(HostEnv env, String file, int line, String text) {
+    env.unhandled(file, line, text);
+    return false;
   }
 
   /** An alphanumeric intrinsic the translator does not implement: traced, argument passed through. */
