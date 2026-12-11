@@ -692,13 +692,22 @@ Because `CTRRULE`, `GLDERIVE` and `PAYLIMIT` were iteratively inspected while de
 
 All 9 unmutated controls (`000`) passed every cage and produced `none` changed sections across all 124 unseen EOD sections. Notice how little generalization drop occurred from Dev (`100.0%` EOD-changing, `90.6%` all) to the zero-touch Blind Holdout (**`99.4%` = `684 / 688` EOD-changing**, `88.9%` all — compared with **`10.6%`** for the stock isolated cage and **`87.5%`** for the bank's unit tests), and even on `AMORTCLC` where `recorded = 0` calls occurred on Day 1, `auto-domain.pl` + `--boundary` + `--search` + `DATEUTIL` coupling still killed `103 / 115` (`89.6%`) mutants versus `21 / 115` (`18.3%`) isolated.
 
+**Correction after the run (Stage-0 oracle bug, fixed in `f50eb72`).** The table above is the run as preregistered, with the oracle as frozen. It was produced with a Stage-0 translator that turned subscripted level-88 conditions into a constant `false` (`IF HRC-GREY-LIST(HRC-IDX)` became `(BigDecimal.ZERO).signum() != 0`, with nothing reported). In `AMLRULES` this meant the oracle never applied the FATF grey-list downgrade (`'M'` instead of the scenario's `'H'`). Because both the original and each mutant went through the same broken translation, the mutant comparison is unaffected except where a mutant touches that branch. Those are mutants `102` and `103` (lines 220–222). Re-judged with the fixed translator (`AMLRULES/rejudged-after-f50eb72.tsv`; agent re-judge in `agent-judged-after-f50eb72.tsv`):
+- `102` is unchanged (still killed).
+- `103`, which deletes `MOVE 'M' TO WS-HIT-SEVERITY`, was a survivor only because the oracle could not see the line. It is now killed by both the coupled and sequential cages.
+
+Corrected figures:
+- `AMLRULES`: coupled `265 / 337`, sequential **`268 / 347`**, survivors `086, 287`.
+- Holdout total: coupled `667 / 688` (`96.9%`), sequential **`685 / 688` (`99.6%`)**, `3` survivors.
+- The isolated and unit-test columns do not change.
+
 #### Endpoint B — Blind `swe-2-1-medium` clean-room Java translations in live unseen-day EOD (`agent-judged.tsv`)
 
 Each of the 6 holdout modules was translated once by `swe-2-1-medium` in an isolated `--black-box` workspace using the pre-contract `caec60a` verifier (`verify-java --valid-only --standalone-candidate`), then judged across all four 2,000-run cages and swapped via `hybrid/shim.c` into the live `EOD_MODE=unseen` (`Day 2 + Year-End + perturbed inputs`) batch pipeline:
 
 | Holdout Module | Graded (`--valid-only` isolated) | Isolated (stock fuzzer) | Coupled (`CONF=AUTO`) | Sequential (`CONF=AUTO --sequence 4`) | Live Unseen EOD (`124` sections) |
 |---|---|---|---|---|---|
-| `AMLRULES-rep1` (540L) | pass (`2000`) | pass (`2000`) | **mismatch (`run=237`)** | **mismatch (`run=32 call=2`)** | `0` changed (`rc=4`, `shim=0`) |
+| `AMLRULES-rep1` (540L) | pass (`2000`) | pass (`2000`) | ~~mismatch (`run=237`)~~ pass (`2000`) after `f50eb72`; the mismatch was an oracle bug | ~~mismatch (`run=32 call=2`)~~ pass (`2000`) after `f50eb72` | `0` changed (`rc=4`, `shim=0`) |
 | `TRANVAL-rep1` (431L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
 | `STRCRULE-rep1` (352L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
 | `CUTOFF-rep1` (297L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
@@ -707,7 +716,13 @@ Each of the 6 holdout modules was translated once by `swe-2-1-medium` in an isol
 
 **What the blind holdout revealed:**
 1. **`6 / 6` live unseen-day EOD passes (`0` changed sections across `day2.*` and `ye.*`).**
-2. **First real compositional catch on LLM-authored Java (`AMLRULES-rep1`):** Unlike the smaller 215–322 line Dev modules where isolated `--valid-only` missed zero agent bugs, on the 540-line `AMLRULES` holdout module `swe-2-1-medium` passed **both** 2,000-run isolated cages (`--valid-only` and stock), **yet contained a real AML alert-severity bug at byte offset `14912` (`AMP-HIT` severity `'M'` instead of `'H'`)** gated behind a `CALL 'DATEUTIL'` rolling-window calculation that the isolated mock never satisfied. Both `CONF=AUTO` compositional cages (`coupled` at `run=237` and `sequential` at `run=32 call=2`) caught the bug immediately, even though the two specific replay days (`day2` and `ye`) did not happen to trigger that severity combination.
+2. **The `AMLRULES-rep1` mismatch was a bug in the oracle, not in the agent's Java (corrected 2026-12-11).** As run, both `CONF=AUTO` compositional cages reported a mismatch (`coupled` at `run=237`, `sequential` at `run=32 call=2`). The agent wrote alert severity `'M'` where the oracle wrote `'H'`, at byte offset `14912`, for a `WWIR` wire to Nigeria (`LIST G`). We first reported this as a real agent bug. Running the real GnuCOBOL `AMLRULES` on the counterexample input gives output identical to the agent's Java, byte for byte: grey-list countries are downgraded to `'M'`, as the COBOL says (`IF HRC-GREY-LIST(HRC-IDX) MOVE 'M' ...`).
+   - **Cause:** the Stage-0 translator mistranslated the subscripted level-88 condition as constant `false`, without reporting it.
+   - **Scope across the corpus:** `7` sites in `3 / 546` programs (`AMLRULES`, `RATETIER`, `RATEINQ`). `RATETIER` selects interest-rate tiers for `INTACCR`.
+   - **Fix (`f50eb72`):** subscripted and qualified condition names are now translated, and any unresolvable condition is reported as unhandled. Only those 3 translations change.
+   - **After the fix:** `AMLRULES-rep1` passes all four cages.
+
+   So the agent's translations are correct on `6 / 6` holdout modules, and on `9 / 9` modules counting the Dev set. The compositional cage did not catch an agent bug here. It exposed a silent defect in the reference it compares against, which no isolated cage could reach. The general lesson is that a disagreement between a candidate and the oracle must be checked against the real COBOL before it is attributed to the candidate.
 
 ## What pure determinism already covers
 

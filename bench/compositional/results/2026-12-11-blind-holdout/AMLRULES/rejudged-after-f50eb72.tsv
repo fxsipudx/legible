@@ -1,0 +1,4 @@
+id	compile	ut_failed	cage_isolated	cage_coupled	eod_rc	eod_changed	cage_sequential
+000	ok	0	pass	pass	4	none	pass
+102	ok	3	pass	KILL	4	day2.output.alerts.dat,day2.output.amlmon.rpt,day2.output.eodctl.rpt,ye.output.alerts.dat,ye.output.amlmon.rpt,ye.output.eodctl.rpt	KILL
+103	ok	1	pass	KILL	4	day2.output.alerts.dat,day2.output.amlmon.rpt,ye.output.alerts.dat,ye.output.amlmon.rpt	KILL

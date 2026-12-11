@@ -1,0 +1,2 @@
+module	label	graded	isolated	coupled	sequential	eod_rc	shim_errors	eod_changed
+AMLRULES	AMLRULES-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
