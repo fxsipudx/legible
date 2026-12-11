@@ -1,0 +1,7 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/DELQBKT.cbl status=ok program=DELQBKT elapsed_us=5212 files=6 unhandled=0 wall_us=5436 out=/private/tmp/legible-holdout-run/work/DELQBKT/translate
+recorded 14 calls (14 distinct) at the DELQBKT boundary
+domain contract: 2 field groups from reference data
+150 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/DELQBKT/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (DELQBKT): 151 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/DELQBKT/muts

@@ -1,0 +1,4 @@
+# DLQ-FUNCTION: automatic caller/copybook/reference domain
+0:4	AGE |LFEE	ZZZZ
+# DLQ-RETURN-CODE: automatic caller/copybook/reference domain
+59:2	00|12	99

@@ -1,0 +1,8 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/AMLRULES.cbl status=ok program=AMLRULES elapsed_us=23564 files=6 unhandled=0 wall_us=23660 out=/private/tmp/legible-holdout-run/work/AMLRULES/translate
+recorded 20 calls (20 distinct) at the AMLRULES boundary
+domain contract: no automatically derivable groups; domain will be omitted
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/common/DATEUTIL.cbl status=ok program=DATEUTIL elapsed_us=6401 files=6 unhandled=0 wall_us=6627 out=/private/tmp/legible-holdout-run/work/AMLRULES/callees/DATEUTIL
+366 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/AMLRULES/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (AMLRULES): 367 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/AMLRULES/muts

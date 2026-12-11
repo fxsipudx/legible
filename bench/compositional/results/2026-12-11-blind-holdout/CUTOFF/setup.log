@@ -1,0 +1,8 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/CUTOFF.cbl status=ok program=CUTOFF elapsed_us=5366 files=6 unhandled=0 wall_us=5664 out=/private/tmp/legible-holdout-run/work/CUTOFF/translate
+recorded 12 calls (12 distinct) at the CUTOFF boundary
+domain contract: 2 field groups from reference data
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/common/DATEUTIL.cbl status=ok program=DATEUTIL elapsed_us=5915 files=6 unhandled=0 wall_us=6135 out=/private/tmp/legible-holdout-run/work/CUTOFF/callees/DATEUTIL
+141 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/CUTOFF/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (CUTOFF): 142 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/CUTOFF/muts

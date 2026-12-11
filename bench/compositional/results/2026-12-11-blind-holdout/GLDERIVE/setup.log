@@ -1,0 +1,7 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/GLDERIVE.cbl status=ok program=GLDERIVE elapsed_us=5199 files=6 unhandled=0 wall_us=5412 out=/private/tmp/legible-holdout-run/work/GLDERIVE/translate
+recorded 170 calls (135 distinct) at the GLDERIVE boundary
+domain contract: 2 field groups from reference data
+109 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/GLDERIVE/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (GLDERIVE): 110 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/GLDERIVE/muts

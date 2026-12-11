@@ -1,0 +1,4 @@
+# CTP-CTR-REQUIRED: automatic caller/copybook/reference domain
+2646:1	Y	Z
+# CTP-EXEMPT-STATUS: automatic caller/copybook/reference domain
+2652:1	N|E|I	Z

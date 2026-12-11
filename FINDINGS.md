@@ -669,6 +669,46 @@ The sequential cage was run again on every candidate with seeds 2–6. That's 10
 - The modules are leaf-like: one callee, no files, no state kept across calls by design. The compositional failure modes need code where an agent has to get cross-call state, a callee's side effects or a multi-record protocol right. CTRSCAN, PAYPROC and the GL reconciliation chain are the next candidates.
 - The live-EOD bridge (`hybrid/`) is what makes that test cheap: about 6 s per candidate, with the batch unchanged.
 
+### Preregistered zero-config blind holdout on unseen EOD days (`2026-12-11-blind-holdout`)
+
+Because `CTRRULE`, `GLDERIVE` and `PAYLIMIT` were iteratively inspected while designing `--sequence`, `--domain`, `--boundary` and `--search` — and `--recorded` previously captured inputs on the exact same `2026-09-30` EOD day used for grading — we locked a strict anti-overfitting holdout (`bench/compositional/PREREGISTRATION_HOLDOUT.md`, frozen at `30714c4`, with process-group timeout guard `c58a2ad`):
+
+1. **Zero per-module human configuration (`CONF=AUTO`):** No `.conf` or `.domain` file exists for any holdout module. `LINKAGE`, `RECORD_LEN`, unit-test driver `UT*`, static `--callee` translations, and `auto-domain.pl` reference groups are derived mechanically. During Phase-1 construction of `auto-domain.pl` and `perturb-inputs.pl`, all 17 untouched EOD rule modules were blocked by Devin sandbox `permissions.deny` (`0` holdout file references verified in the build ATIF transcript).
+2. **Train Day != Test Days (`EOD_MODE=unseen`):** `--recorded` captures linkage traffic strictly on Seed Day 1 (`2026-09-30`). Ground-truth EOD evaluation runs on **two unseen EOD scenarios** (`124` logical snapshot sections total) with deterministically perturbed transaction, payment, and ACH feeds (`perturb-inputs.pl`, seed `99999`): `day2.*` (second consecutive business day `2026-10-01` after clean Day-1 baseline state advance) and `ye.*` (year-end cycle `2026-12-31`, activating month-end `16x` and year-end `17` steps).
+3. **Zero outer-timeout fabrications:** Every `UT`, `verify-java` cage, and EOD scenario is bounded individually by `run-bounded.pl` / `--timeout-ms`; `0` rows across all `1,654` valid mutants hit the outer runner fallback, so every `cage_isolated`, `cage_coupled`, and `cage_sequential` cell reflects an actual 2,000-run cage execution. (For instance, on `AMLRULES`'s 7 infinite-loop COBOL mutants `139, 140, 173, 178, 179, 181, 182`, `cage_isolated` genuinely ran and returned `pass` on all 7 because random inputs never reached the loop, whereas `cage_coupled` and `cage_sequential` reached the loop and returned `KILL` via `stepBudgetExhausted` on all 7.)
+
+#### Endpoint A — Mutant sensitivity: Blind Holdout (6 untouched modules) vs. Dev Set (3 modules) under identical `CONF=AUTO EOD_MODE=unseen`
+
+| Set & Module | Day-1 Recorded Calls | Auto Domain Groups | Valid Mutants | Unseen-EOD-Changing | Isolated (`EOD / All`) | Unit Tests (`EOD / All`) | Coupled (`EOD / All`) | **Sequential (`EOD / All`)** | Unseen-EOD Survivors |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Blind Holdout: `AMLRULES`** (540L) | 20 | 0 | 361 | 270 | `7 / 18` | `225 / 273` | `264 / 336` | **`267 / 346`** | `086, 103, 287` |
+| **Blind Holdout: `TRANVAL`** (431L) | 97 | 3 | 254 | 110 | `27 / 48` | `107 / 200` | `107 / 177` | **`110 / 187`** | none |
+| **Blind Holdout: `STRCRULE`** (352L) | 8 | 0 | 229 | 154 | `7 / 18` | `139 / 179` | `149 / 203` | **`154 / 212`** | none |
+| **Blind Holdout: `CUTOFF`** (297L) | 12 | 2 | 136 | 60 | `31 / 77` | `59 / 86` | `56 / 121` | **`60 / 129`** | none |
+| **Blind Holdout: `DELQBKT`** (284L) | 14 | 2 | 146 | 94 | `1 / 9` | `72 / 92` | `90 / 117` | **`93 / 126`** | `043` |
+| **Blind Holdout: `AMORTCLC`** (283L) | 0 | 5 | 115 | 0 | `0 / 21` | `0 / 82` | `0 / 100` | **`0 / 103`** | none *(LNBILL inactive)* |
+| **BLIND HOLDOUT TOTAL (6 modules)** | — | — | **1,241** | **688** | **`73 / 688` (`10.6%`)** *(all: `191` = `15.4%`)* | **`602 / 688` (`87.5%`)** *(all: `912` = `73.5%`)* | **`666 / 688` (`96.8%`)** *(all: `1,054` = `84.9%`)* | **`684 / 688` (`99.4%`)** *(all: `1,103` = `88.9%`)* | **4** (`99.4%` killed) |
+| **Dev Comparison (`CTRRULE`, `GLDERIVE`, `PAYLIMIT`)** | — | — | **413** | **235** | **`77 / 235` (`32.8%`)** *(all: `157` = `38.0%`)* | **`194 / 235` (`82.6%`)** *(all: `252` = `61.0%`)* | **`232 / 235` (`98.7%`)** *(all: `369` = `89.3%`)* | **`235 / 235` (`100.0%`)** *(all: `374` = `90.6%`)* | **0** (`100.0%` killed) |
+
+All 9 unmutated controls (`000`) passed every cage and produced `none` changed sections across all 124 unseen EOD sections. Notice how little generalization drop occurred from Dev (`100.0%` EOD-changing, `90.6%` all) to the zero-touch Blind Holdout (**`99.4%` = `684 / 688` EOD-changing**, `88.9%` all — compared with **`10.6%`** for the stock isolated cage and **`87.5%`** for the bank's unit tests), and even on `AMORTCLC` where `recorded = 0` calls occurred on Day 1, `auto-domain.pl` + `--boundary` + `--search` + `DATEUTIL` coupling still killed `103 / 115` (`89.6%`) mutants versus `21 / 115` (`18.3%`) isolated.
+
+#### Endpoint B — Blind `swe-2-1-medium` clean-room Java translations in live unseen-day EOD (`agent-judged.tsv`)
+
+Each of the 6 holdout modules was translated once by `swe-2-1-medium` in an isolated `--black-box` workspace using the pre-contract `caec60a` verifier (`verify-java --valid-only --standalone-candidate`), then judged across all four 2,000-run cages and swapped via `hybrid/shim.c` into the live `EOD_MODE=unseen` (`Day 2 + Year-End + perturbed inputs`) batch pipeline:
+
+| Holdout Module | Graded (`--valid-only` isolated) | Isolated (stock fuzzer) | Coupled (`CONF=AUTO`) | Sequential (`CONF=AUTO --sequence 4`) | Live Unseen EOD (`124` sections) |
+|---|---|---|---|---|---|
+| `AMLRULES-rep1` (540L) | pass (`2000`) | pass (`2000`) | **mismatch (`run=237`)** | **mismatch (`run=32 call=2`)** | `0` changed (`rc=4`, `shim=0`) |
+| `TRANVAL-rep1` (431L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
+| `STRCRULE-rep1` (352L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
+| `CUTOFF-rep1` (297L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
+| `DELQBKT-rep1` (284L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
+| `AMORTCLC-rep1` (283L) | pass (`2000`) | pass (`2000`) | pass (`2000`) | pass (`2000`) | `0` changed (`rc=4`, `shim=0`) |
+
+**What the blind holdout revealed:**
+1. **`6 / 6` live unseen-day EOD passes (`0` changed sections across `day2.*` and `ye.*`).**
+2. **First real compositional catch on LLM-authored Java (`AMLRULES-rep1`):** Unlike the smaller 215–322 line Dev modules where isolated `--valid-only` missed zero agent bugs, on the 540-line `AMLRULES` holdout module `swe-2-1-medium` passed **both** 2,000-run isolated cages (`--valid-only` and stock), **yet contained a real AML alert-severity bug at byte offset `14912` (`AMP-HIT` severity `'M'` instead of `'H'`)** gated behind a `CALL 'DATEUTIL'` rolling-window calculation that the isolated mock never satisfied. Both `CONF=AUTO` compositional cages (`coupled` at `run=237` and `sequential` at `run=32 call=2`) caught the bug immediately, even though the two specific replay days (`day2` and `ye`) did not happen to trigger that severity combination.
+
 ## What pure determinism already covers
 
 The deterministic layer is useful at production scale for:

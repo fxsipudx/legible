@@ -1,0 +1,7 @@
+module	label	graded	isolated	coupled	sequential	eod_rc	shim_errors	eod_changed
+AMLRULES	AMLRULES-rep1	status=ok runs=2000	status=ok runs=2000	status=mismatch run=237 seed=1	status=mismatch run=32 seed=1 call=2	4	0	none
+TRANVAL	TRANVAL-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+STRCRULE	STRCRULE-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+CUTOFF	CUTOFF-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+DELQBKT	DELQBKT-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+AMORTCLC	AMORTCLC-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none

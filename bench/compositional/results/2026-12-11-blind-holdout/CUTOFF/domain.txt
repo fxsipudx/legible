@@ -1,0 +1,4 @@
+# CUT-PAY-TYPE: automatic caller/copybook/reference domain
+0:1	B|A|S|W|I	Z
+# CUT-ROLLED-FLAG: automatic caller/copybook/reference domain
+63:1	Y	Z

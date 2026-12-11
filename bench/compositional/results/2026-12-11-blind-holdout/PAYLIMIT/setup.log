@@ -1,0 +1,8 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/PAYLIMIT.cbl status=ok program=PAYLIMIT elapsed_us=5439 files=6 unhandled=0 wall_us=5650 out=/private/tmp/legible-holdout-run/work/PAYLIMIT/translate
+recorded 13 calls (13 distinct) at the PAYLIMIT boundary
+domain contract: 4 field groups from reference data
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/common/DATEUTIL.cbl status=ok program=DATEUTIL elapsed_us=5537 files=6 unhandled=0 wall_us=5761 out=/private/tmp/legible-holdout-run/work/PAYLIMIT/callees/DATEUTIL
+145 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/PAYLIMIT/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (PAYLIMIT): 146 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/PAYLIMIT/muts

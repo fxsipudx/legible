@@ -1,0 +1,8 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/TRANVAL.cbl status=ok program=TRANVAL elapsed_us=6165 files=6 unhandled=0 wall_us=6402 out=/private/tmp/legible-holdout-run/work/TRANVAL/translate
+recorded 97 calls (96 distinct) at the TRANVAL boundary
+domain contract: 3 field groups from reference data
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/common/DATEUTIL.cbl status=ok program=DATEUTIL elapsed_us=6684 files=6 unhandled=0 wall_us=6907 out=/private/tmp/legible-holdout-run/work/TRANVAL/callees/DATEUTIL
+255 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/TRANVAL/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (TRANVAL): 256 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/TRANVAL/muts

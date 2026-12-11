@@ -1,0 +1,7 @@
+translate file=/Users/shubhamjena/Desktop/Sellable Project/Legible/corpora/core-banking/src/cobol/rules/AMORTCLC.cbl status=ok program=AMORTCLC elapsed_us=5201 files=6 unhandled=0 wall_us=5428 out=/private/tmp/legible-holdout-run/work/AMORTCLC/translate
+recorded 0 calls at the AMORTCLC boundary; recorded contract will be omitted
+domain contract: 5 field groups from reference data
+119 mutants
+perturbed unseen inputs in /private/tmp/legible-holdout-run/work/AMORTCLC/unseen (seed 99999)
+baseline deterministic: 124 sections
+setup ok (AMORTCLC): 120 sources (incl. control 000) in /private/tmp/legible-holdout-run/work/AMORTCLC/muts

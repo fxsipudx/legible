@@ -1,0 +1,10 @@
+# AMT-FUNCTION: automatic caller/copybook/reference domain
+0:4	PMT |LINE|MAXP	ZZZZ
+# AMT-ACCRUAL-BASIS: automatic caller/copybook/reference domain
+21:1	3|A|0	Z
+# AMT-PAYMENT-FREQ: automatic caller/copybook/reference domain
+22:1	M|Q	Z
+# AMT-LINE-TYPE: automatic caller/copybook/reference domain
+98:1	I|A|F|B	Z
+# AMT-RETURN-CODE: automatic caller/copybook/reference domain
+139:2	00|12	99

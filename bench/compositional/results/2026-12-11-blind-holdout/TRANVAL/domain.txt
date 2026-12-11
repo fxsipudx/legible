@@ -1,0 +1,6 @@
+# TRV-ACCT-FOUND-FLAG: automatic caller/copybook/reference domain
+31:1	Y	Z
+# TRV-PROD-FOUND-FLAG: automatic caller/copybook/reference domain
+51:1	Y	Z
+# TRV-RETURN-CODE: automatic caller/copybook/reference domain
+117:2	00|08|12	99

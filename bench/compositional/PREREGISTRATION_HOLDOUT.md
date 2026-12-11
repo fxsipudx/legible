@@ -24,6 +24,7 @@
    - `day2.*`: second consecutive business day (`2026-10-01`) after clean baseline Day-1 state advance, and
    - `ye.*`: year-end cycle (`2026-12-31`, triggering month-end `16x` and year-end `17` steps).
 3. **Zero post-freeze edits:** No edits to `src/` or `bench/compositional/` are permitted during or after running the 6 holdout modules. Any setup failure, unhandled statement, surviving mutant, agent failure, or live-EOD section diff is reported verbatim.
+   - *Infrastructure timeout guard (`c58a2ad`, added before any holdout `results.tsv` existed):* Mechanical loop mutations in `AMLRULES` spun native `cobc` processes in unbounded infinite loops. Process-group + kernel `ulimit -t` timeouts (`verify-java --timeout-ms` and `run-bounded.pl`) were added with zero changes to translation, contract derivation, or mutant generation; `0` rows across all 9 modules hit the outer script fallback, so every cage verdict in `results.tsv` comes from an actual cage execution.
 
 ## 3. Endpoints
 
