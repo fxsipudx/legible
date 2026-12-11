@@ -664,6 +664,22 @@ The sequential cage was run again on every candidate with seeds 2–6. That's 10
 2. **No false alarms from the new cage.** It passed all 8 candidates the EOD accepts. That's 16 judgements at seed 1 plus 40 further sequential seeds. It's evidence that the recorded, domain, boundary and search contracts stay inside what the real pipeline does, as intended.
 3. **The isolated cage's failures were false alarms here.** Its 4 failures on agent code (PAYLIMIT ×3, CTRRULE ×2 incl. flags) all come from invalid data that the EOD never supplies. In PAYLIMIT the input date field holds raw `0xFF` bytes: COBOL's `MOVE` to the numeric DATEUTIL field normalises them, while the Java copies them through.
 
+**Correction (2026-12-12): all three PAYLIMIT candidates contain a real business-logic bug that every check above missed.** Point 1 ("every candidate that passed ... is correct") is wrong for PAYLIMIT. PAYLIMIT restricts a new account's ACH payments to $2,500 a day *unless the customer is corporate* (`IF PLM-NEW-ACCT-FLAG = 'Y' AND WS-GROUP = 'A' AND NOT WS-IS-CORPORATE`, lines 241–247). All three committed PAYLIMIT candidates drop the `NOT WS-IS-CORPORATE` guard (`stock-rep1` line 217, `stock-rep2` lines 139 and 159, `flags-rep1` lines 197 and 236). A targeted probe against native GnuCOBOL `PAYLIMIT` + `DATEUTIL` covered 18 valid ACH payments: segments CB/IN/RT, account age 10 or 31 days, $2,500 / $2,501 / $3,000, account limit $10,000. The results are in `results/2026-12-11-agent-candidates/paylimit-native-probe.csv`:
+
+| Version (both stock runs) | Exact 161-byte match with native COBOL | Wrong decisions |
+|---|---|---|
+| First version that passed the graded check (reconstructed from the agent transcripts) | 18 / 18 | 0 |
+| Final committed candidate | 12 / 18 | 4 |
+| Final candidate with only the corporate guard restored | 18 / 18 | 0 |
+
+- **The four wrong decisions:** in each, a 10-day-old corporate (CB) or institutional (IN) account sends $2,501 or $3,000. Native COBOL approves (`AOKAY`); the final Java declines with `LNEW` ("new account ACH limit exceeded"). Two further cases get the right decision but the wrong daily or transaction limit bytes.
+- **The guard was there, then removed:** both stock agents had it in their first passing version and deleted it during later verifier-driven repairs. Roughly half of each session's tokens were spent after that first pass. The repairs made the code worse.
+- **Every check missed it:** the graded check, the isolated, coupled and sequential cages (including seeds 2–6), and the live EOD all passed these candidates. None of their inputs contained a new corporate or institutional account sending more than $2,500 by ACH.
+- **This is the first confirmed agent bug in this study.** The compositional contracts did not reach it. Doing so needs a combination of related fields (segment, account age, amount near the limit) that neither the recorded day nor the generators produced.
+- **Caveats:**
+  - The 18 cases were built after inspecting the suspect code. It is a targeted counterexample, not a blind accuracy measure.
+  - The intermediate versions were reconstructed from transcripts that are not committed (they contain local paths).
+
 **Limits.**
 - Three small modules (215–322 lines), one model, two runs each, and one business day as ground truth.
 - The modules are leaf-like: one callee, no files, no state kept across calls by design. The compositional failure modes need code where an agent has to get cross-call state, a callee's side effects or a multi-record protocol right. CTRSCAN, PAYPROC and the GL reconciliation chain are the next candidates.
@@ -722,7 +738,7 @@ Each of the 6 holdout modules was translated once by `swe-2-1-medium` in an isol
    - **Fix (`f50eb72`):** subscripted and qualified condition names are now translated, and any unresolvable condition is reported as unhandled. Only those 3 translations change.
    - **After the fix:** `AMLRULES-rep1` passes all four cages.
 
-   So the agent's translations are correct on `6 / 6` holdout modules, and on `9 / 9` modules counting the Dev set. The compositional cage did not catch an agent bug here. It exposed a silent defect in the reference it compares against, which no isolated cage could reach. The general lesson is that a disagreement between a candidate and the oracle must be checked against the real COBOL before it is attributed to the candidate.
+   So no holdout candidate failed any cage or the live EOD after the fix. That does not make them proven correct: the Dev-set PAYLIMIT candidates also passed everything, yet drop a corporate exception that native COBOL applies. See the correction under "Real agent-written Java in the live EOD". The compositional cage did not catch an agent bug here. It exposed a silent defect in the reference it compares against, which no isolated cage could reach. The general lesson is that a disagreement between a candidate and the oracle must be checked against the real COBOL before it is attributed to the candidate.
 
 ## What pure determinism already covers
 
