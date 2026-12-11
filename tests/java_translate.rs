@@ -2954,3 +2954,98 @@ fn callee_option_couples_a_call_to_the_callee_translation() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--callee"));
 }
+
+const MULTI_CALLER_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. MULTICLR.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ARGS.
+           05  WS-IN        PIC 9(4).
+           05  WS-OUT       PIC 9(5).
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-IN        PIC 9(4).
+           05  LK-OUT       PIC 9(5).
+       PROCEDURE DIVISION USING LK-PARMS.
+           MOVE LK-IN TO WS-IN
+           MOVE 0 TO WS-OUT
+           CALL 'DOUBLER' USING WS-ARGS
+           MOVE WS-OUT TO WS-IN
+           CALL 'PLUS3' USING WS-ARGS
+           MOVE WS-OUT TO LK-OUT
+           GOBACK.
+"#;
+
+const PLUS3_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. PLUS3.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  PP.
+           05  PP-IN        PIC 9(4).
+           05  PP-OUT       PIC 9(5).
+       PROCEDURE DIVISION USING PP.
+           COMPUTE PP-OUT = PP-IN + 3
+           GOBACK.
+"#;
+
+#[test]
+fn repeated_callee_options_couple_multiple_callees_in_one_run_unit() {
+    let dir = temp_dir("contract-multi-callee");
+    let caller = dir.join("MULTICLR.cbl");
+    fs::write(&caller, MULTI_CALLER_COBOL).unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&caller, &out_dir), "translate failed");
+
+    let doubler = dir.join("DOUBLER.cbl");
+    fs::write(&doubler, DOUBLER_COBOL).unwrap();
+    let doubler_dir = dir.join("doubler");
+    assert_success(
+        &translate(&doubler, &doubler_dir),
+        "doubler translate failed",
+    );
+    let plus3 = dir.join("PLUS3.cbl");
+    fs::write(&plus3, PLUS3_COBOL).unwrap();
+    let plus3_dir = dir.join("plus3");
+    assert_success(&translate(&plus3, &plus3_dir), "plus3 translate failed");
+
+    let inlined = MULTI_CALLER_COBOL.replace(
+        "MOVE WS-OUT TO LK-OUT",
+        "COMPUTE WS-IN = LK-IN * 2\n           ADD 3 TO WS-IN\n           MOVE WS-IN TO LK-OUT",
+    );
+    assert_ne!(inlined, MULTI_CALLER_COBOL);
+    install_translated_candidate(&dir, "MULTICLRM", &inlined, &out_dir);
+
+    let doubler_only =
+        verify_java_with(&out_dir, 200, &["--callee", doubler_dir.to_str().unwrap()]);
+    assert!(
+        verify_status(&doubler_only).starts_with("status=mismatch"),
+        "coupling only the first callee unexpectedly passed"
+    );
+    let both = verify_java_with(
+        &out_dir,
+        200,
+        &[
+            "--callee",
+            doubler_dir.to_str().unwrap(),
+            "--callee",
+            plus3_dir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(verify_status(&both), "status=ok runs=200");
+    assert!(out_dir.join("callees/LegibleCallee_DOUBLER.java").is_file());
+    assert!(out_dir.join("callees/LegibleCallee_PLUS3.java").is_file());
+
+    let sequential = verify_java_with(
+        &out_dir,
+        100,
+        &[
+            "--callee",
+            doubler_dir.to_str().unwrap(),
+            "--callee",
+            plus3_dir.to_str().unwrap(),
+            "--sequence",
+            "3",
+        ],
+    );
+    assert_eq!(verify_status(&sequential), "status=ok runs=100");
+}
