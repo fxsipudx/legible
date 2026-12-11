@@ -1,8 +1,11 @@
 #!/bin/bash
 # setup.sh -> builds everything judge.sh needs under $OUT for MODULE (default CTRRULE):
-#   cage-mock/       isolated cage: stock HostEnv mock, stock fuzzer
-#   cage-coupled/    coupled cage: module's upstream contract (+ FaithfulDateutil if CALLEE=DATEUTIL)
-#   cage-sequential/ coupled cage + SEQUENCE mode + persistent WORKING-STORAGE oracle
+#   cage-mock/       isolated cage: Legible's translation as is (stock HostEnv mock, stock fuzzer)
+#   cage-coupled/    the same, plus the hand-tuned CTRRULE.conf patches if the module has them;
+#                    judge.sh runs it with the module's contracts (CONTRACT_ARGS), and again with
+#                    --sequence for the sequential cage
+#   callee/          (CALLEE_MODE=translated) Legible's translation of the callee, for verify-java --callee
+#   domain.txt       (DOMAIN_SPEC modules) field groups resolved by name against manifest.json
 #   recorded.txt     (RECORD_THROUGH / RECORD_LEN modules) parameter blocks recorded at the module boundary in a real EOD
 #   muts/            mechanical mutants (+ index.tsv), 000 = unmutated control
 #   snap-base/       logical snapshot of a baseline EOD run (one file per section)
@@ -49,30 +52,23 @@ fi
 for c in mock coupled; do
   d="$OUT/cage-$c"; rm -rf "${d:?}"; mkdir -p "$d"
   cp "$T"/*.java "$T/manifest.json" "$d"/
-  harness_patch "$T/EquivalenceHarness.java" > "$d/EquivalenceHarness.java"
 done
+# hand-tuned contracts (CTRRULE.conf only): Perl patches of the generated harness
+if declare -F harness_patch >/dev/null; then
+  harness_patch "$T/EquivalenceHarness.java" > "$OUT/cage-coupled/EquivalenceHarness.java"
+fi
 if [ "$CALLEE" = DATEUTIL ] && [ "${CALLEE_MODE:-faithful}" = faithful ]; then
   # hand-written callee contract (VALD, ADDD, DIFF), verified against cobc
   cp "$HERE/FaithfulDateutil.java" "$OUT/cage-coupled/"
   perl -0pe 's{(trace\.add\("CALL:" \+ target \+ hex\);)}{$1\n    if ("DATEUTIL".equals(target) && args != null && args.length == 1) { FaithfulDateutil.call(args[0], this); return; }} or die' \
     "$T/ProgramContract.java" > "$OUT/cage-coupled/ProgramContract.java"
 elif [ -n "$CALLEE" ] && [ "${CALLEE_MODE:-faithful}" = translated ]; then
-  # callee coupled through Legible's own Stage-0 translation of it; one persistent context
-  # per callee, so its WORKING-STORAGE lives for the run unit like a dynamically CALLed module
+  # callee coupled through Legible's own Stage-0 translation of it (verify-java --callee): one
+  # persistent context per callee, so its WORKING-STORAGE lives for the run unit
   C="$OUT/callee"; rm -rf "${C:?}"
   "$ROOT/target/release/legible" translate "$CB/src/cobol/$CALLEE_SRC" --to java --out-dir "$C" \
     --copy-path "$CB/src/copybooks" --source-format fixed >&2
-  cls="Callee${CALLEE//-/_}"
-  sed "s/public class Stage0Program/public class $cls/" "$C/Stage0Program.java" > "$OUT/cage-coupled/$cls.java"
-  CALLEE="$CALLEE" CALLEE_LINKAGE="$CALLEE_LINKAGE" CLS="$cls" perl -0pe '
-    my ($n, $l, $c) = @ENV{qw(CALLEE CALLEE_LINKAGE CLS)};
-    s{(trace\.add\("CALL:" \+ target \+ hex\);)}{$1\n    if ("$n".equals(target) && args != null && args.length == 1) {\n      if (calleeCtx == null) calleeCtx = new ProgramContext();\n      calleeCtx.linkage.clear();\n      calleeCtx.linkage.put("$l", args[0]);\n      calleeCtx.env = this;\n      new $c().execute(calleeCtx);\n      return;\n    }} or die "route";
-    s{(class HostEnv \{\n)}{$1  private ProgramContext calleeCtx;\n} or die "field";
-  ' "$T/ProgramContract.java" > "$OUT/cage-coupled/ProgramContract.java"
 fi
-
-S="$OUT/cage-sequential"; rm -rf "${S:?}"; cp -R "$OUT/cage-coupled" "$S"
-perl "$HERE/patch-sequence.pl" "$OUT/cage-coupled/EquivalenceHarness.java" > "$S/EquivalenceHarness.java"
 
 rm -rf "${OUT:?}/muts"; perl "$HERE/mutgen.pl" "$MODULE_SRC" "$OUT/muts"
 cp "$MODULE_SRC" "$OUT/muts/000.cbl"

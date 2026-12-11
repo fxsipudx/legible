@@ -6875,10 +6875,42 @@ class HostEnv {
         year, month, day, hour, minute, second, hundredths);
   }
 
+  /**
+   * Coupled callees (verify-java --callee): CALL target -> { translated program class, its USING
+   * names }. A coupled CALL runs the callee on the caller's argument buffers instead of the mock.
+   */
+  static final Map<String, Object[]> CALLEES = new LinkedHashMap<>();
+  /** One context per coupled callee, so its WORKING-STORAGE lives as long as this run unit. */
+  private final Map<String, ProgramContext> calleeContexts = new LinkedHashMap<>();
+
+  private boolean callCoupled(String target, byte[][] args) {
+    Object[] callee = CALLEES.get(target);
+    if (callee == null || args == null) return false;
+    String[] names = (String[]) callee[1];
+    if (names.length != args.length) return false;
+    ProgramContext ctx = calleeContexts.get(target);
+    if (ctx == null) {
+      ctx = new ProgramContext();
+      calleeContexts.put(target, ctx);
+    }
+    ctx.linkage.clear();
+    for (int i = 0; i < names.length; i++) ctx.linkage.put(names[i], args[i]);
+    ctx.env = this;
+    ProgramContract program;
+    try {
+      program =(ProgramContract) ((Class<?>) callee[0]).getDeclaredConstructor().newInstance();
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException("coupled callee " + target + ": " + e);
+    }
+    program.execute(ctx);
+    return true;
+  }
+
   public void call(String target, byte[]... args) {
     StringBuilder hex = new StringBuilder();
     if (args != null) for (byte[] arg : args) hex.append(':').append(CobolRuntime.hex(arg));
     trace.add("CALL:" + target + hex);
+    if (callCoupled(target, args)) return;
     if (args != null) {
       for (int a = 0; a < args.length; a++) {
         byte[] arg = args[a];
@@ -7521,10 +7553,26 @@ public final class EquivalenceHarness {{
       if ("--runs".equals(args[i]) && i + 1 < args.length) runs = Integer.parseInt(args[++i]);
       else if ("--seed".equals(args[i]) && i + 1 < args.length) seed = Long.parseLong(args[++i]);
       else if ("--valid-only".equals(args[i])) validOnly = true;
+      else {{
+        int last = contractOption(args, i);
+        if (last < 0) {{
+          System.out.println("verify-java status=error unknown harness option " + args[i]);
+          System.exit(2);
+        }}
+        i = last;
+      }}
     }}
     long started = System.currentTimeMillis();
     for (int run = 0; run < runs; run++) {{
       long runSeed = HostEnv.mix(seed + run * 0x9e3779b97f4a7c15L);
+      if (SEQ > 1) {{
+        String seqDiff = runSequence(runSeed, validOnly);
+        if (seqDiff != null) {{
+          System.out.println("verify-java status=mismatch run=" + run + " seed=" + seed + " " + seqDiff);
+          System.exit(1);
+        }}
+        continue;
+      }}
       ProgramContext stageCtx = makeContext(runSeed, validOnly);
       ProgramContext candidateCtx = copyInputContext(stageCtx);
       Map<String, byte[]> initial = copyLinkage(stageCtx);
@@ -7557,8 +7605,11 @@ public final class EquivalenceHarness {{
     ctx.env = new HostEnv(seed);
     initializeLinkage(ctx);
     fuzzLinkage(ctx, seed, validOnly);
+    applyContracts(ctx, seed);
     return ctx;
   }}
+
+  /*CONTRACTS*/
 
   private static void fuzzLinkage(ProgramContext ctx, long seed, boolean validOnly) {{
     SplitMix64 random = new SplitMix64(seed);
@@ -7745,8 +7796,375 @@ public final class EquivalenceHarness {{
         linkage_init
     );
     out = out.replace("  /*DISK_RUNNER*/", DISK_RUNNER_JAVA);
+    out = out.replace("  /*CONTRACTS*/\n", CONTRACTS_JAVA);
     out
 }
+
+/// Upstream contracts and sequential mode for the equivalence harness. All are off unless
+/// `verify-java` passes the matching option, so default runs are unchanged:
+///   --sequence K       K successive CALLs per run against one run unit per side
+///   --recorded FILE    linkage prefixes recorded at the module boundary in a real run (hex)
+///   --domain FILE      field groups redrawn from reference data ("OFF:LEN,...<TAB>valid|...[<TAB>invalid|...]")
+///   --boundary         place a numeric field on a comparison operand the oracle evaluates
+///   --search           branch-distance search toward one comparison site the oracle reaches
+///   --callee T=CLASS:NAME,...  couple CALL 'T' to a translated program (see HostEnv.CALLEES)
+///   --linkage NAME     the USING parameter the contracts write (default: the first)
+const CONTRACTS_JAVA: &str = r##"  static int SEQ = 1;
+  static String CONTRACT_LINKAGE;
+  static byte[][] RECORDED;
+  static int[][] DOMAIN_FIELDS;
+  static String[][] DOMAIN_VALUES;
+  static String[][] DOMAIN_INVALID;
+  static boolean BOUNDARY;
+  static boolean SEARCH;
+  /** Oracle run-unit state while a sequence runs (null otherwise); probes start from it. */
+  static Map<String, byte[]> RUN_UNIT_STORAGE;
+  static Map<String, Integer> RUN_UNIT_INDEXES;
+
+  /** Parses a contract option at args[i]; returns the index of its last argument, or -1 if args[i] is not one. */
+  private static int contractOption(String[] args, int i) {
+    String option = args[i];
+    boolean hasValue = i + 1 < args.length;
+    try {
+      if ("--boundary".equals(option)) { BOUNDARY = true; return i; }
+      if ("--search".equals(option)) { SEARCH = true; return i; }
+      if (!hasValue) return -1;
+      String value = args[i + 1];
+      if ("--sequence".equals(option)) SEQ = Math.max(1, Integer.parseInt(value));
+      else if ("--linkage".equals(option)) CONTRACT_LINKAGE = value;
+      else if ("--recorded".equals(option)) loadRecorded(value);
+      else if ("--domain".equals(option)) loadDomain(value);
+      else if ("--callee".equals(option)) registerCallee(value);
+      else return -1;
+      return i + 1;
+    } catch (RuntimeException | java.io.IOException e) {
+      System.out.println("verify-java status=error contract " + option + ": " + e.getMessage());
+      System.exit(2);
+      return -1;
+    }
+  }
+
+  private static List<String> contractLines(String path) throws java.io.IOException {
+    List<String> out = new ArrayList<>();
+    for (String line : java.nio.file.Files.readAllLines(java.nio.file.Paths.get(path), java.nio.charset.StandardCharsets.ISO_8859_1)) {
+      if (line.startsWith("#") || line.trim().isEmpty()) continue;
+      out.add(line);
+    }
+    return out;
+  }
+
+  /** Lines "LGREC:<hex>|" (a tracing build's DISPLAY of FUNCTION HEX-OF) or bare hex; duplicates dropped. */
+  private static void loadRecorded(String path) throws java.io.IOException {
+    java.util.LinkedHashSet<String> blocks = new java.util.LinkedHashSet<>();
+    for (String line : contractLines(path)) {
+      String hex = line.trim();
+      if (hex.startsWith("LGREC:")) hex = hex.substring(6);
+      if (hex.endsWith("|")) hex = hex.substring(0, hex.length() - 1).trim();
+      if (!hex.matches("([0-9A-Fa-f]{2})+")) throw new IllegalArgumentException(path + ": not a hex record: " + line);
+      blocks.add(hex.toUpperCase(java.util.Locale.ROOT));
+    }
+    if (blocks.isEmpty()) throw new IllegalArgumentException(path + ": no records");
+    RECORDED = new byte[blocks.size()][];
+    int k = 0;
+    for (String hex : blocks) RECORDED[k++] = CobolRuntime.bytesFromHex(hex);
+  }
+
+  private static void loadDomain(String path) throws java.io.IOException {
+    List<int[]> fields = new ArrayList<>();
+    List<String[]> values = new ArrayList<>();
+    List<String[]> invalid = new ArrayList<>();
+    for (String line : contractLines(path)) {
+      String[] cols = line.split("\t", 3);
+      if (cols.length < 2) throw new IllegalArgumentException(path + ": expected OFF:LEN,...<TAB>values: " + line);
+      String[] spec = cols[0].split(",");
+      int[] f = new int[spec.length * 2];
+      int width = 0;
+      for (int s = 0; s < spec.length; s++) {
+        String[] ol = spec[s].split(":");
+        f[2 * s] = Integer.parseInt(ol[0].trim());
+        f[2 * s + 1] = Integer.parseInt(ol[1].trim());
+        width += f[2 * s + 1];
+      }
+      String[] good = cols[1].split("\\|", -1);
+      String[] bad = cols.length > 2 ? cols[2].split("\\|", -1) : new String[0];
+      for (String[] set : new String[][] {good, bad}) {
+        for (String v : set) {
+          if (v.length() != width) throw new IllegalArgumentException(path + ": value '" + v + "' is not " + width + " bytes in group " + cols[0]);
+        }
+      }
+      fields.add(f);
+      values.add(good);
+      invalid.add(bad);
+    }
+    if (fields.isEmpty()) throw new IllegalArgumentException(path + ": no domain groups");
+    DOMAIN_FIELDS = fields.toArray(new int[0][]);
+    DOMAIN_VALUES = values.toArray(new String[0][]);
+    DOMAIN_INVALID = invalid.toArray(new String[0][]);
+  }
+
+  /** "TARGET=CLASS:NAME[,NAME...]": CALL 'TARGET' runs CLASS (same package) with the USING names. */
+  private static void registerCallee(String spec) {
+    int eq = spec.indexOf('=');
+    int colon = spec.indexOf(':', eq + 1);
+    if (eq <= 0 || colon <= eq + 1) throw new IllegalArgumentException("expected TARGET=CLASS:NAME[,NAME...], got " + spec);
+    String name = EquivalenceHarness.class.getName();
+    String prefix = name.substring(0, name.length() - "EquivalenceHarness".length());
+    Class<?> cls;
+    try { cls = Class.forName(prefix + spec.substring(eq + 1, colon)); }
+    catch (ClassNotFoundException e) { throw new IllegalArgumentException("callee class not found: " + e.getMessage()); }
+    if (!ProgramContract.class.isAssignableFrom(cls)) throw new IllegalArgumentException(cls.getName() + " is not a ProgramContract");
+    HostEnv.CALLEES.put(spec.substring(0, eq), new Object[] { cls, spec.substring(colon + 1).split(",") });
+  }
+
+  private static String contractLinkage(ProgramContext ctx) {
+    if (CONTRACT_LINKAGE != null) return CONTRACT_LINKAGE;
+    return ctx.linkage.isEmpty() ? null : ctx.linkage.keySet().iterator().next();
+  }
+
+  /** Applied after the stock fuzzer, in this order: recorded, domain, boundary, search. */
+  private static void applyContracts(ProgramContext ctx, long seed) {
+    String linkage = contractLinkage(ctx);
+    if (linkage == null || ctx.linkage.get(linkage) == null) return;
+    if (RECORDED != null) applyRecorded(ctx, linkage, seed);
+    if (DOMAIN_FIELDS != null) applyDomain(ctx, linkage, seed);
+    if (BOUNDARY) applyBoundary(ctx, linkage, seed);
+    if (SEARCH) applySearch(ctx, linkage, seed);
+  }
+
+  /**
+   * Recorded contract: pick one recorded block as the base; every occurrence of every linkage field
+   * inside the recorded prefix (OCCURS tables included) comes from the base with 70% probability,
+   * otherwise from any occurrence of another recorded block. Scalar DISPLAY/COMP-3 numbers are
+   * nudged by -1..+3 units with 15% probability. Fields past the recorded prefix keep their fuzzed bytes.
+   */
+  private static void applyRecorded(ProgramContext ctx, String linkage, long seed) {
+    byte[] buffer = ctx.linkage.get(linkage);
+    long x = HostEnv.mix(seed ^ 0x7ec0bdL);
+    byte[] base = RECORDED[(int) Math.floorMod(x, (long) RECORDED.length)];
+    for (int field = 0; field < F_LEN.length; field++) {
+      if (!linkage.equals(F_ROOT[field])) continue;
+      int outer = Math.max(1, F_OUTER_OCCURS[field]);
+      int inner = Math.max(1, F_OCCURS[field]);
+      int outerStride = Math.max(1, F_OUTER_STRIDE[field]);
+      int innerStride = Math.max(1, F_STRIDE[field]);
+      for (int o = 0; o < outer; o++) {
+        for (int i = 0; i < inner; i++) {
+          int off = F_OFF[field] + o * outerStride + i * innerStride;
+          if (off + F_LEN[field] > base.length) continue;
+          x = HostEnv.mix(x);
+          byte[] src = base;
+          int from = off;
+          if (Math.floorMod(x, 100L) >= 70) {
+            src = RECORDED[(int) Math.floorMod(x >>> 8, (long) RECORDED.length)];
+            int so = (int) Math.floorMod(x >>> 24, (long) outer);
+            int si = (int) Math.floorMod(x >>> 40, (long) inner);
+            from = F_OFF[field] + so * outerStride + si * innerStride;
+            if (from + F_LEN[field] > src.length) { src = base; from = off; }
+          }
+          System.arraycopy(src, from, buffer, off, F_LEN[field]);
+        }
+      }
+      if (outer == 1 && inner == 1 && (F_USAGE[field] == 0 || F_USAGE[field] == 1)
+          && F_OFF[field] + F_LEN[field] <= base.length) {
+        x = HostEnv.mix(x);
+        if (Math.floorMod(x, 100L) < 15) {
+          long step = new long[] {-1, 1, 2, 3}[(int) Math.floorMod(x >>> 8, 4L)];
+          writeNumeric(buffer, field, readScalar(buffer, field).add(BigDecimal.valueOf(step).movePointLeft(Math.max(0, F_SCALE[field]))));
+        }
+      }
+    }
+  }
+
+  /**
+   * Domain contract: each field group, with 30% probability per run, is replaced by a value from
+   * the estate's reference data (15% of those draws from the group's invalid class, if any).
+   * Grouped fields move together, preserving upstream invariants between them.
+   */
+  private static void applyDomain(ProgramContext ctx, String linkage, long seed) {
+    byte[] buffer = ctx.linkage.get(linkage);
+    long x = HostEnv.mix(seed ^ 0xd0a1aL);
+    for (int g = 0; g < DOMAIN_FIELDS.length; g++) {
+      x = HostEnv.mix(x);
+      if (Math.floorMod(x, 100L) >= 30) continue;
+      int[] f = DOMAIN_FIELDS[g];
+      String[] values = DOMAIN_VALUES[g];
+      if (DOMAIN_INVALID[g].length > 0 && Math.floorMod(x >>> 40, 100L) < 15) values = DOMAIN_INVALID[g];
+      byte[] v = values[(int) Math.floorMod(x >>> 8, (long) values.length)].getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+      int pos = 0;
+      for (int i = 0; i < f.length; i += 2) { System.arraycopy(v, pos, buffer, f[i], f[i + 1]); pos += f[i + 1]; }
+    }
+  }
+
+  /** A probe copy of the prepared input that also carries the oracle's run-unit state. */
+  static ProgramContext probeContext(ProgramContext ctx) {
+    ProgramContext probe = copyInputContext(ctx);
+    if (RUN_UNIT_STORAGE != null) {
+      for (Map.Entry<String, byte[]> e : RUN_UNIT_STORAGE.entrySet()) probe.storage.put(e.getKey(), e.getValue().clone());
+      probe.indexes.putAll(RUN_UNIT_INDEXES);
+    }
+    return probe;
+  }
+
+  /**
+   * Boundary contract: in half the runs, execute the oracle once with comparison logging and set
+   * one numeric linkage field to a logged operand, exactly or one unit either side.
+   */
+  private static void applyBoundary(ProgramContext ctx, String linkage, long seed) {
+    long x = HostEnv.mix(seed ^ 0xb0d4L);
+    if (Math.floorMod(x, 100L) >= 50) return;
+    ProgramContext probe = probeContext(ctx);
+    List<BigDecimal> log = new ArrayList<>();
+    CobolRuntime.CMPLOG = log;
+    try { new Stage0Program().execute(probe); } catch (Throwable ignored) { }
+    finally { CobolRuntime.CMPLOG = null; }
+    if (log.isEmpty()) return;
+    List<Integer> numeric = new ArrayList<>();
+    for (int field = 0; field < F_LEN.length; field++) {
+      if (linkage.equals(F_ROOT[field]) && F_USAGE[field] != 3 && F_USAGE[field] != 4) numeric.add(field);
+    }
+    if (numeric.isEmpty()) return;
+    byte[] buffer = ctx.linkage.get(linkage);
+    x = HostEnv.mix(x);
+    int field = numeric.get((int) Math.floorMod(x, (long) numeric.size()));
+    x = HostEnv.mix(x);
+    BigDecimal value = log.get((int) Math.floorMod(x, (long) log.size()));
+    x = HostEnv.mix(x);
+    int step = (int) Math.floorMod(x, 4L) - 1; // -1, 0, 0, +1 units
+    if (step == 2) step = 0;
+    BigDecimal unit = BigDecimal.ONE.movePointLeft(Math.max(0, F_SCALE[field]));
+    writeNumeric(buffer, field, value.add(unit.multiply(BigDecimal.valueOf(step))));
+  }
+
+  /** Smallest |a - b| logged at comparison site, or null if the oracle never reached it. */
+  private static BigDecimal siteDistance(ProgramContext input, int site, Set<Integer> reached) {
+    ProgramContext probe = probeContext(input);
+    List<BigDecimal> log = new ArrayList<>();
+    List<Integer> sites = new ArrayList<>();
+    CobolRuntime.CMPLOG = log;
+    CobolRuntime.CMPSITES = sites;
+    try { new Stage0Program().execute(probe); } catch (Throwable ignored) { }
+    finally { CobolRuntime.CMPLOG = null; CobolRuntime.CMPSITES = null; }
+    BigDecimal best = null;
+    for (int k = 0; k < sites.size() && 2 * k + 1 < log.size(); k++) {
+      if (reached != null) reached.add(sites.get(k));
+      if (sites.get(k) != site) continue;
+      BigDecimal d = log.get(2 * k).subtract(log.get(2 * k + 1)).abs();
+      if (best == null || d.compareTo(best) < 0) best = d;
+    }
+    return best;
+  }
+
+  private static BigDecimal readScalar(byte[] buffer, int field) {
+    int off = F_OFF[field];
+    return F_USAGE[field] == 0
+        ? CobolRuntime.readDisplayDecimal(buffer, off, F_DIGITS[field], F_SCALE[field], F_SIGNED[field], (F_SIGN_MODE[field] & 1) != 0, (F_SIGN_MODE[field] & 2) != 0)
+        : CobolRuntime.readComp3(buffer, off, F_LEN[field], F_DIGITS[field], F_SCALE[field], F_SIGNED[field]);
+  }
+
+  /**
+   * Search contract: in 5% of runs, pick one comparison site the oracle reaches and hill-climb on
+   * the scalar numeric linkage fields (steps of +-1, 10, ... 100000 units, at most 200 oracle runs)
+   * to drive |a - b| at that site to zero. Reaches boundaries that depend on several inputs.
+   */
+  private static void applySearch(ProgramContext ctx, String linkage, long seed) {
+    long x = HostEnv.mix(seed ^ 0x5ea4c4L);
+    if (Math.floorMod(x, 100L) >= 5) return;
+    byte[] buffer = ctx.linkage.get(linkage);
+    Set<Integer> reached = new java.util.TreeSet<>();
+    siteDistance(ctx, -1, reached);
+    if (reached.isEmpty()) return;
+    Integer[] siteList = reached.toArray(new Integer[0]);
+    x = HostEnv.mix(x);
+    int site = siteList[(int) Math.floorMod(x, (long) siteList.length)];
+    List<Integer> fields = new ArrayList<>();
+    for (int field = 0; field < F_LEN.length; field++) {
+      if (linkage.equals(F_ROOT[field]) && Math.max(1, F_OUTER_OCCURS[field]) == 1
+          && Math.max(1, F_OCCURS[field]) == 1 && (F_USAGE[field] == 0 || F_USAGE[field] == 1)) fields.add(field);
+    }
+    if (fields.isEmpty()) return;
+    long[] magnitudes = {1, 10, 100, 1000, 10000, 100000};
+    BigDecimal distance = siteDistance(ctx, site, null);
+    if (distance == null) return;
+    int evaluations = 0;
+    while (distance.signum() != 0 && evaluations < 200) {
+      boolean improved = false;
+      int tries = fields.size() * magnitudes.length * 2;
+      for (int t = 0; t < tries && evaluations < 200; t++) {
+        x = HostEnv.mix(x);
+        int field = fields.get((int) Math.floorMod(x, (long) fields.size()));
+        long magnitude = magnitudes[(int) Math.floorMod(x >>> 8, (long) magnitudes.length)];
+        long sign = ((x >>> 16) & 1L) == 0 ? 1 : -1;
+        BigDecimal unit = BigDecimal.ONE.movePointLeft(Math.max(0, F_SCALE[field]));
+        byte[] saved = buffer.clone();
+        writeNumeric(buffer, field, readScalar(buffer, field).add(unit.multiply(BigDecimal.valueOf(sign * magnitude))));
+        evaluations++;
+        BigDecimal next = siteDistance(ctx, site, null);
+        if (next != null && next.compareTo(distance) < 0) { distance = next; improved = true; break; }
+        System.arraycopy(saved, 0, buffer, 0, buffer.length);
+      }
+      if (!improved) break;
+    }
+  }
+
+  /**
+   * Sequential mode: SEQ successive CALLs against one run unit per side, as COBOL does. One
+   * program instance and one HostEnv per side per sequence (so Java-field state, file state and
+   * coupled-callee state persist), WORKING-STORAGE and INDEXED BY values carried between calls.
+   * Each call gets fresh linkage from its own seed; outcomes are compared after every call.
+   */
+  private static String runSequence(long runSeed, boolean validOnly) {
+    Stage0Program stage = new Stage0Program();
+    CandidateProgram candidate = new CandidateProgram();
+    Map<String, byte[]> stageStore = new LinkedHashMap<>();
+    Map<String, byte[]> candidateStore = new LinkedHashMap<>();
+    Map<String, Integer> stageIdx = new LinkedHashMap<>();
+    Map<String, Integer> candidateIdx = new LinkedHashMap<>();
+    HostEnv stageEnv = null;
+    HostEnv candidateEnv = null;
+    try {
+      for (int call = 0; call < SEQ; call++) {
+        long callSeed = HostEnv.mix(runSeed ^ (0x51ed2701L * (call + 1)));
+        RUN_UNIT_STORAGE = stageStore;
+        RUN_UNIT_INDEXES = stageIdx;
+        ProgramContext stageCtx = makeContext(callSeed, validOnly);
+        ProgramContext candidateCtx = copyInputContext(stageCtx);
+        if (stageEnv == null) {
+          stageEnv = stageCtx.env;
+          candidateEnv = candidateCtx.env;
+        } else {
+          stageEnv.seed = callSeed;
+          candidateEnv.seed = callSeed;
+          stageEnv.trace.clear();
+          candidateEnv.trace.clear();
+          stageCtx.env = stageEnv;
+          candidateCtx.env = candidateEnv;
+        }
+        Map<String, byte[]> initial = copyLinkage(stageCtx);
+        stageCtx.storage.clear(); stageCtx.storage.putAll(stageStore);
+        candidateCtx.storage.clear(); candidateCtx.storage.putAll(candidateStore);
+        stageCtx.indexes.clear(); stageCtx.indexes.putAll(stageIdx);
+        candidateCtx.indexes.clear(); candidateCtx.indexes.putAll(candidateIdx);
+        String stageError = "";
+        String candidateError = "";
+        try { stage.execute(stageCtx); }
+        catch (Throwable t) { stageError = t.getClass().getName() + ":" + String.valueOf(t.getMessage()); }
+        try { candidate.execute(candidateCtx); }
+        catch (Throwable t) { candidateError = t.getClass().getName() + ":" + String.valueOf(t.getMessage()); }
+        String diff = compareContexts(stageCtx, candidateCtx, stageError, candidateError);
+        if (diff != null) return "call=" + call + "\ninitial-linkage=" + linkageHex(initial) + "\n" + diff;
+        stageStore = new LinkedHashMap<>(stageCtx.storage);
+        candidateStore = new LinkedHashMap<>(candidateCtx.storage);
+        stageIdx = new LinkedHashMap<>(stageCtx.indexes);
+        candidateIdx = new LinkedHashMap<>(candidateCtx.indexes);
+      }
+      return null;
+    } finally {
+      RUN_UNIT_STORAGE = null;
+      RUN_UNIT_INDEXES = null;
+    }
+  }
+
+"##;
 
 const DISK_RUNNER_JAVA: &str = r#"  public static final class DiskRunner {
     private DiskRunner() {}

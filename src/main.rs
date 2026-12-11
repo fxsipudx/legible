@@ -14,6 +14,7 @@ fn usage() -> ! {
     eprintln!("  legible translate <program.cbl> --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--package PKG] [--black-box] [--javac PATH] [--jar PATH]");
     eprintln!("  legible translate --batch DIR --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N] [--black-box] [--javac PATH] [--jar PATH]");
     eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--concise] [--javac PATH] [--java PATH]");
+    eprintln!("      contracts: [--sequence K] [--recorded FILE] [--domain FILE] [--boundary] [--search] [--callee TRANSLATED-DIR]... [--linkage NAME]");
     process::exit(2);
 }
 
@@ -557,6 +558,9 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     let mut concise = false;
     let mut javac: Option<PathBuf> = None;
     let mut java: Option<PathBuf> = None;
+    // upstream contracts, passed through to the generated harness (see CONTRACTS_JAVA in java.rs)
+    let mut harness_args: Vec<String> = Vec::new();
+    let mut callee_dirs: Vec<PathBuf> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -590,6 +594,47 @@ fn run_verify_java_cli(args: &[String]) -> ! {
                     eprintln!("--seed must be an unsigned integer");
                     process::exit(2);
                 });
+            }
+            "--sequence" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                if !args[i].parse::<usize>().is_ok_and(|k| k >= 1) {
+                    eprintln!("--sequence must be a positive integer");
+                    process::exit(2);
+                }
+                harness_args.extend(["--sequence".to_string(), args[i].clone()]);
+            }
+            "--recorded" | "--domain" => {
+                let flag = args[i].clone();
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                // the harness runs in --dir, so hand it an absolute path
+                let path = PathBuf::from(&args[i])
+                    .canonicalize()
+                    .unwrap_or_else(|err| {
+                        eprintln!("verify-java: {flag} {}: {err}", args[i]);
+                        process::exit(2);
+                    });
+                harness_args.extend([flag, path.display().to_string()]);
+            }
+            "--linkage" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                harness_args.extend(["--linkage".to_string(), args[i].clone()]);
+            }
+            "--boundary" | "--search" => harness_args.push(args[i].clone()),
+            "--callee" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                callee_dirs.push(PathBuf::from(&args[i]));
             }
             "--standalone-candidate" => standalone = true,
             "--valid-only" => valid_only = true,
@@ -697,6 +742,19 @@ fn run_verify_java_cli(args: &[String]) -> ! {
             process::exit(1);
         }
     }
+    let mut callee_sources = Vec::new();
+    for callee_dir in &callee_dirs {
+        match prepare_callee(callee_dir, &dir) {
+            Ok((source, spec)) => {
+                callee_sources.push(source);
+                harness_args.extend(["--callee".to_string(), spec]);
+            }
+            Err(err) => {
+                eprintln!("verify-java: --callee {}: {err}", callee_dir.display());
+                process::exit(1);
+            }
+        }
+    }
     let mut compile = process::Command::new(&javac);
     compile.arg("-J-XX:-UsePerfData");
     if has_oracle {
@@ -706,6 +764,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         .arg("-d")
         .arg(&classes)
         .args(&sources)
+        .args(&callee_sources)
         .current_dir(&dir);
     let compile_out = match compile.output() {
         Ok(output) => output,
@@ -740,6 +799,7 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         .arg("--seed")
         .arg(seed.to_string())
         .args(valid_only.then_some("--valid-only"))
+        .args(&harness_args)
         .current_dir(&dir)
         .output()
     {
@@ -754,6 +814,84 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     print!("{stdout}");
     eprint!("{stderr}");
     process::exit(run_out.status.code().unwrap_or(1));
+}
+
+/// Prepares a coupled callee from a `legible translate` output directory: its Stage0Program is
+/// renamed to `LegibleCallee_<PROGRAM-ID>` and written under `<dir>/callees/`. Returns the source
+/// path and the harness spec `TARGET=CLASS:NAME[,NAME...]` (USING names in CALL order).
+fn prepare_callee(
+    callee_dir: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<(PathBuf, String), String> {
+    let manifest_path = callee_dir.join("manifest.json");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let program_id = json_string_after(&manifest, "\"program_id\":")
+        .ok_or_else(|| format!("{}: no program_id", manifest_path.display()))?;
+    let params_start = manifest
+        .find("\"linkage_params\":[")
+        .ok_or_else(|| format!("{}: no linkage_params", manifest_path.display()))?;
+    let params = &manifest[params_start..];
+    let params = &params[..params.find(']').unwrap_or(params.len())];
+    let mut names = Vec::new();
+    let mut rest = params;
+    while let Some(position) = rest.find("\"name\":") {
+        rest = &rest[position + "\"name\":".len()..];
+        names.extend(json_string_after(rest, ""));
+    }
+    if names.is_empty() {
+        return Err(format!(
+            "{}: callee has no USING parameters",
+            manifest_path.display()
+        ));
+    }
+    let class: String = format!(
+        "LegibleCallee_{}",
+        program_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+    );
+    let stage0_path = callee_dir.join("Stage0Program.java");
+    let stage0 = std::fs::read_to_string(&stage0_path)
+        .map_err(|err| format!("{}: {err}", stage0_path.display()))?;
+    const DECLARATION: &str = "public class Stage0Program implements ProgramContract";
+    if !stage0.contains(DECLARATION) {
+        return Err(format!(
+            "{}: not a Stage-0 translation",
+            stage0_path.display()
+        ));
+    }
+    let renamed = stage0.replacen(
+        DECLARATION,
+        &format!("public class {class} implements ProgramContract"),
+        1,
+    );
+    let out_dir = dir.join("callees");
+    std::fs::create_dir_all(&out_dir).map_err(|err| format!("{}: {err}", out_dir.display()))?;
+    let source = out_dir.join(format!("{class}.java"));
+    std::fs::write(&source, renamed).map_err(|err| format!("{}: {err}", source.display()))?;
+    Ok((source, format!("{program_id}={class}:{}", names.join(","))))
+}
+
+/// The JSON string value at the start of `text` after `key` (Legible's own compact manifest).
+fn json_string_after(text: &str, key: &str) -> Option<String> {
+    let start = if key.is_empty() {
+        0
+    } else {
+        text.find(key)? + key.len()
+    };
+    let value = text[start..].strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 fn remove_stale_oracle_classes(dir: &std::path::Path) -> std::io::Result<()> {

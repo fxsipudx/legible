@@ -573,7 +573,7 @@ Corrections to this document: the GLDERIVE domain run's isolated cage caught 35 
 
 Not changed, and why: `CobolRuntime.CMPLOG` is a static, unsynchronised list, which is safe because the harness runs single-threaded and only one oracle probe logs at a time; comparison site ids share the generator's temporary-name counter, so they are unique but not contiguous, which is all the search needs.
 
-Open points from the review, not yet done: the compositional contracts live in Perl patches rather than in `legible verify-java` itself (so `--black-box` does not get them); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline. (The third point, hand-counted byte offsets, is addressed below.)
+Open points from the review: the compositional contracts lived in Perl patches rather than in `legible verify-java` itself, so `--black-box` did not get them (addressed below, "Contracts native to verify-java"); module configs relied on hand-counted byte offsets (addressed below); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline (still open).
 
 ### Contracts configured by field name
 
@@ -586,6 +586,39 @@ The review's point that the "automatic" configuration still relied on hand-count
 Equivalence with the hand-written versions: the derived domains for all three modules are identical to the committed `domain.txt` files (5, 5 and 8 field groups); running `setup.sh` with the by-name configs reproduces the committed `recorded.txt` for PAYLIMIT and CTRRULE byte for byte and, for GLDERIVE, the same 170 calls in the same order (the committed file predates hex recording and stores text); and re-judged rows (control plus two or three mutants per module) match the committed results.
 
 What still needs a person: choosing which reference source supplies a field (for example that `PLM-SEGMENT` comes from the `SEGMENT` column of `customers.psv`), the business dates, and explicit invalid values where the defaults (`auto`: a value outside the domain) are not wanted.
+
+### Contracts native to verify-java (2026-12-11)
+
+The contracts were Perl patches applied to a generated `EquivalenceHarness.java`, so they reached only this bench. In particular, a `--black-box` project, whose harness is compiled into `oracle.jar`, could not get them. They are now part of the generated harness and are switched on by `legible verify-java` options, all off by default:
+
+- `--recorded FILE`
+- `--domain FILE`
+- `--boundary`
+- `--search`
+- `--callee DIR`, which couples `CALL 'X'` to the `legible translate` output of X, with one context per callee for the run unit
+- `--sequence K`
+- `--linkage NAME`
+
+The bench passes these flags (`CONTRACTS=` in `modules/*.conf`), and the five superseded patches are deleted. Only the hand-tuned CTRRULE date and amount patches remain, since they are module-specific by design.
+
+**Equivalence with the patches.** For every mutant of all three modules (416 sources, controls included), the old patched cages (caec60a binary, env-gated patches) and the native ones were run side by side at 2,000 runs, seed 1, coupled and sequential. The full contract set was used:
+- GLDERIVE: recorded and domain
+- PAYLIMIT and CTRRULE-generic: recorded, domain, boundary and search, with the translated DATEUTIL callee
+
+The first status line was identical for all 416 × 2 runs: same verdict, same index of the first failing run, same call within a sequence (`results/2026-12-11-native-contracts/`). The verdicts also match the committed `results.tsv` files.
+
+A fresh `setup.sh` on PAYLIMIT with the rewritten scripts:
+- reproduces the committed `recorded.txt` byte for byte, and `domain.txt` up to comment text
+- gives the committed rows for the control and four mutants (including the equivalent 020 and 082 and the EOD-wide 040)
+- reproduces `field-state-check.tsv`
+
+**New tests** (`tests/java_translate.rs`). Each one uses a mutant that the stock fuzzer passes at seed 1 and that the contract catches:
+- `--boundary` and `--search` reach a limit held only in a `VALUE` clause. The `--boundary` case also passes in `--black-box` mode, through `oracle.jar`.
+- `--recorded` and `--domain` supply a key no generated input carries.
+- `--sequence` catches a Java-field leak at call 1, and a harmless field passes.
+- `--callee`: a caller mutant that is equivalent only if the callee really runs is caught under the mock and passes when coupled.
+
+Malformed contract input fails with `status=error`.
 
 ## What pure determinism already covers
 

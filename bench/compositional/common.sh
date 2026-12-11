@@ -29,3 +29,16 @@ run_eod() {
     "$CB/scripts/init-data.sh" > /dev/null 2>&1
     "$CB/scripts/run-eod.sh" > "$4" 2>&1 )
 }
+
+# CONTRACT_ARGS: legible verify-java options for the coupled and sequential cages, from the
+# module's CONTRACTS (any of: recorded domain boundary search) and its translated callee.
+CONTRACT_ARGS=(--linkage "$LINKAGE")
+for c in ${CONTRACTS:-}; do
+  case $c in
+    recorded) CONTRACT_ARGS+=(--recorded "$OUT/recorded.txt") ;;
+    domain) CONTRACT_ARGS+=(--domain "$OUT/domain.txt") ;;
+    boundary | search) CONTRACT_ARGS+=("--$c") ;;
+    *) echo "unknown contract $c in CONTRACTS" >&2; exit 2 ;;
+  esac
+done
+[ -n "$CALLEE" ] && [ "${CALLEE_MODE:-faithful}" = translated ] && CONTRACT_ARGS+=(--callee "$OUT/callee")

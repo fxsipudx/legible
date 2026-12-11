@@ -173,6 +173,20 @@ target/release/legible verify-java \
 `Stage0Program`. On a mismatch the harness exits non-zero and prints the run,
 seed, initial linkage hex, and the first linkage/trace/exception difference.
 
+A module's isolated pass does not imply it behaves correctly inside the batch
+system that calls it (see FINDINGS.md, "Compositional cage check"). Upstream
+contracts make the cage check the module under the inputs and run-unit
+behaviour it actually sees. They are off by default and also apply to
+`--black-box` projects, whose harness ships in `oracle.jar`:
+
+- `--recorded FILE` — base inputs on linkage blocks recorded at the module boundary in a real run, one per line as `LGREC:<hex>|` (a tracing build's `DISPLAY FUNCTION HEX-OF(...)`) or bare hex, recombined field- and occurrence-wise
+- `--domain FILE` — redraw field groups from reference data: `OFF:LEN[,OFF:LEN...]<TAB>value|value...[<TAB>invalid|...]`
+- `--boundary` — put a numeric input on a comparison operand the oracle evaluates, exactly or one unit either side
+- `--search` — branch-distance search toward one comparison the oracle reaches, for limits that depend on several inputs
+- `--callee DIR` — run `CALL 'X'` against the `legible translate` output of X in DIR instead of the mock (repeatable)
+- `--sequence K` — make K successive calls per run against one run unit per side, so `WORKING-STORAGE`, host and callee state and Java instance state carry over between calls
+- `--linkage NAME` — the `USING` parameter the contracts write (default: the first)
+
 Options:
 
 - `--source-format auto|fixed|free` — defaults to `auto`

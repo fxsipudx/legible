@@ -2668,3 +2668,289 @@ fn manifest_lists_88_level_condition_values() {
         .contains("\"condition_values\":[\"0\",\"49\",\"90\",\"100\"]"));
     assert!(manifest_object(&manifest, "LK-NAME OF LK-PARMS").contains("\"condition_values\":[]"));
 }
+
+fn verify_java_with(out_dir: &Path, runs: u32, extra: &[&str]) -> Output {
+    let mut command = Command::new(legible_bin());
+    command
+        .arg("verify-java")
+        .arg("--dir")
+        .arg(out_dir)
+        .arg("--runs")
+        .arg(runs.to_string())
+        .arg("--concise")
+        .arg("--javac")
+        .arg(java_tool("javac"))
+        .arg("--java")
+        .arg(java_tool("java"))
+        .args(extra);
+    run(command)
+}
+
+/// The first status line of a verify-java run without its timing, e.g. "status=mismatch run=3 seed=1".
+fn verify_status(output: &Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("verify-java "))
+        .unwrap_or_else(|| {
+            panic!(
+                "no verify-java status\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+    line.split(" elapsed_ms=")
+        .next()
+        .unwrap_or(line)
+        .to_string()
+}
+
+/// Translates `source` and installs its Stage-0 translation as out_dir/CandidateProgram.java.
+fn install_translated_candidate(dir: &Path, name: &str, source: &str, out_dir: &Path) {
+    let program = dir.join(format!("{name}.cbl"));
+    fs::write(&program, source).unwrap();
+    let candidate_dir = dir.join(format!("{name}-candidate"));
+    assert_success(
+        &translate(&program, &candidate_dir),
+        "candidate translate failed",
+    );
+    let stage0 = fs::read_to_string(candidate_dir.join("Stage0Program.java")).unwrap();
+    fs::write(
+        out_dir.join("CandidateProgram.java"),
+        stage0.replacen(
+            "public class Stage0Program",
+            "public class CandidateProgram",
+            1,
+        ),
+    )
+    .unwrap();
+}
+
+// The limit is a WORKING-STORAGE VALUE, so the stock fuzzer's literal dictionary does not have it.
+const BOUNDS_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. BOUNDS.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-LIMIT         PIC 9(6) VALUE 123457.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-AMOUNT    PIC 9(6).
+           05  LK-FLAG      PIC X.
+       PROCEDURE DIVISION USING LK-PARMS.
+           IF LK-AMOUNT > WS-LIMIT
+               MOVE 'Y' TO LK-FLAG
+           ELSE
+               MOVE 'N' TO LK-FLAG
+           END-IF
+           GOBACK.
+"#;
+
+#[test]
+fn boundary_and_search_contracts_reach_a_hidden_comparison_limit() {
+    let dir = temp_dir("contract-boundary");
+    let program = dir.join("BOUNDS.cbl");
+    fs::write(&program, BOUNDS_COBOL).unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&program, &out_dir), "translate failed");
+    // off by one at the limit: differs from the original only when LK-AMOUNT = 123457
+    let mutant = BOUNDS_COBOL.replace("IF LK-AMOUNT > WS-LIMIT", "IF LK-AMOUNT >= WS-LIMIT");
+    install_translated_candidate(&dir, "BOUNDSM", &mutant, &out_dir);
+
+    let stock = verify_java_with(&out_dir, 2000, &[]);
+    assert_eq!(
+        verify_status(&stock),
+        "status=ok runs=2000",
+        "stock fuzzer reached the limit; the test no longer discriminates"
+    );
+    for contract in ["--boundary", "--search"] {
+        let caught = verify_java_with(&out_dir, 2000, &[contract]);
+        assert!(
+            verify_status(&caught).starts_with("status=mismatch"),
+            "{contract} missed the boundary mutant: {}",
+            verify_status(&caught)
+        );
+    }
+
+    // black-box: the contracts live in the generated harness, which ships inside oracle.jar
+    let black_box = dir.join("black-box");
+    assert_success(
+        &translate_black_box(&program, &black_box),
+        "black-box translate failed",
+    );
+    assert!(!black_box.join("Stage0Program.java").exists());
+    install_translated_candidate(&dir, "BOUNDSB", &mutant, &black_box);
+    let stock = verify_java_with(&black_box, 2000, &[]);
+    assert_eq!(verify_status(&stock), "status=ok runs=2000");
+    let caught = verify_java_with(&black_box, 2000, &["--boundary"]);
+    assert!(
+        verify_status(&caught).starts_with("status=mismatch"),
+        "black-box --boundary missed the mutant"
+    );
+}
+
+const SECRET_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SECRET.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-KEY           PIC X(4) VALUE 'XQ7Z'.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-CODE      PIC X(4).
+           05  LK-OUT       PIC 9.
+       PROCEDURE DIVISION USING LK-PARMS.
+           MOVE 0 TO LK-OUT
+           IF LK-CODE = WS-KEY
+               MOVE 1 TO LK-OUT
+           END-IF
+           GOBACK.
+"#;
+
+#[test]
+fn recorded_and_domain_contracts_supply_values_only_real_inputs_carry() {
+    let dir = temp_dir("contract-recorded");
+    let program = dir.join("SECRET.cbl");
+    fs::write(&program, SECRET_COBOL).unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&program, &out_dir), "translate failed");
+    install_translated_candidate(
+        &dir,
+        "SECRETM",
+        &SECRET_COBOL.replace("MOVE 1 TO LK-OUT", "MOVE 2 TO LK-OUT"),
+        &out_dir,
+    );
+
+    let stock = verify_java_with(&out_dir, 2000, &[]);
+    assert_eq!(
+        verify_status(&stock),
+        "status=ok runs=2000",
+        "stock fuzzer found the key; the test no longer discriminates"
+    );
+
+    // two calls recorded at the module boundary (FUNCTION HEX-OF of LK-PARMS), one with the key
+    let recorded = dir.join("recorded.txt");
+    // "ABCD0" and "XQ7Z0"
+    fs::write(&recorded, "LGREC:4142434430|\nLGREC:5851375A30|\n").unwrap();
+    let caught = verify_java_with(&out_dir, 2000, &["--recorded", recorded.to_str().unwrap()]);
+    assert!(
+        verify_status(&caught).starts_with("status=mismatch"),
+        "--recorded missed the mutant: {}",
+        verify_status(&caught)
+    );
+
+    // the same value as reference data for the field group at offset 0, width 4
+    let domain = dir.join("domain.txt");
+    fs::write(&domain, "# LK-CODE: code catalogue\n0:4\tABCD|XQ7Z\n").unwrap();
+    let caught = verify_java_with(&out_dir, 2000, &["--domain", domain.to_str().unwrap()]);
+    assert!(
+        verify_status(&caught).starts_with("status=mismatch"),
+        "--domain missed the mutant: {}",
+        verify_status(&caught)
+    );
+
+    // malformed contract inputs are errors, not silently ignored
+    let bad = dir.join("bad.txt");
+    fs::write(&bad, "LGREC:XYZ|\n").unwrap();
+    let rejected = verify_java_with(&out_dir, 10, &["--recorded", bad.to_str().unwrap()]);
+    assert!(!rejected.status.success());
+    assert!(verify_status(&rejected).starts_with("status=error contract --recorded"));
+    fs::write(&bad, "0:4\tABC\n").unwrap();
+    let rejected = verify_java_with(&out_dir, 10, &["--domain", bad.to_str().unwrap()]);
+    assert!(!rejected.status.success());
+    assert!(verify_status(&rejected).contains("is not 4 bytes"));
+}
+
+#[test]
+fn sequence_mode_keeps_one_run_unit_and_sees_java_field_state() {
+    let dir = temp_dir("contract-sequence");
+    let program = dir.join("SECRET.cbl");
+    fs::write(&program, SECRET_COBOL).unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&program, &out_dir), "translate failed");
+    // delegates to the oracle but keeps a Java field and corrupts output from the second call on
+    let leaky = "public class CandidateProgram implements ProgramContract {\n  private int calls;\n  @Override public void execute(ProgramContext ctx) {\n    new Stage0Program().execute(ctx);\n    if (++calls > 1) { byte[] p = ctx.linkage.get(\"LK-PARMS\"); p[4] = (byte) (p[4] ^ 1); }\n  }\n}\n";
+    fs::write(out_dir.join("CandidateProgram.java"), leaky).unwrap();
+    assert_eq!(
+        verify_status(&verify_java_with(&out_dir, 500, &[])),
+        "status=ok runs=500"
+    );
+    assert_eq!(
+        verify_status(&verify_java_with(&out_dir, 500, &["--sequence", "4"])),
+        "status=mismatch run=0 seed=1 call=1"
+    );
+    let valid = leaky.replace("if (++calls > 1) {", "if (++calls < 0) {");
+    fs::write(out_dir.join("CandidateProgram.java"), valid).unwrap();
+    assert_eq!(
+        verify_status(&verify_java_with(&out_dir, 500, &["--sequence", "4"])),
+        "status=ok runs=500"
+    );
+}
+
+const CALLER_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CALLER.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-ARGS.
+           05  WS-IN        PIC 9(4).
+           05  WS-OUT       PIC 9(5).
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-IN        PIC 9(4).
+           05  LK-OUT       PIC 9(5).
+       PROCEDURE DIVISION USING LK-PARMS.
+           MOVE LK-IN TO WS-IN
+           MOVE 0 TO WS-OUT
+           CALL 'DOUBLER' USING WS-ARGS
+           MOVE WS-OUT TO LK-OUT
+           GOBACK.
+"#;
+
+const DOUBLER_COBOL: &str = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. DOUBLER.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  DP.
+           05  DP-IN        PIC 9(4).
+           05  DP-OUT       PIC 9(5).
+       PROCEDURE DIVISION USING DP.
+           COMPUTE DP-OUT = DP-IN * 2
+           GOBACK.
+"#;
+
+#[test]
+fn callee_option_couples_a_call_to_the_callee_translation() {
+    let dir = temp_dir("contract-callee");
+    let caller = dir.join("CALLER.cbl");
+    fs::write(&caller, CALLER_COBOL).unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&caller, &out_dir), "translate failed");
+    let doubler = dir.join("DOUBLER.cbl");
+    fs::write(&doubler, DOUBLER_COBOL).unwrap();
+    let doubler_dir = dir.join("doubler");
+    assert_success(
+        &translate(&doubler, &doubler_dir),
+        "callee translate failed",
+    );
+    // computes the doubling itself: equivalent to the caller only if CALL 'DOUBLER' really doubles
+    let candidate = CALLER_COBOL.replace("MOVE WS-OUT TO LK-OUT", "COMPUTE LK-OUT = WS-IN * 2");
+    install_translated_candidate(&dir, "CALLERM", &candidate, &out_dir);
+
+    let mocked = verify_java_with(&out_dir, 500, &[]);
+    assert!(
+        verify_status(&mocked).starts_with("status=mismatch"),
+        "the mocked CALL should not double"
+    );
+    let callee = doubler_dir.to_str().unwrap();
+    let coupled = verify_java_with(&out_dir, 500, &["--callee", callee]);
+    assert_eq!(verify_status(&coupled), "status=ok runs=500");
+    // the callee's context lives for the run unit, and a sequence shares one HostEnv per side
+    let sequential = verify_java_with(&out_dir, 200, &["--callee", callee, "--sequence", "3"]);
+    assert_eq!(verify_status(&sequential), "status=ok runs=200");
+    assert!(out_dir.join("callees/LegibleCallee_DOUBLER.java").is_file());
+
+    let missing = verify_java_with(
+        &out_dir,
+        10,
+        &["--callee", dir.join("nowhere").to_str().unwrap()],
+    );
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--callee"));
+}
