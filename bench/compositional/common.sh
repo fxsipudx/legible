@@ -41,4 +41,4 @@ for c in ${CONTRACTS:-}; do
     *) echo "unknown contract $c in CONTRACTS" >&2; exit 2 ;;
   esac
 done
-[ -n "$CALLEE" ] && [ "${CALLEE_MODE:-faithful}" = translated ] && CONTRACT_ARGS+=(--callee "$OUT/callee")
+if [ -n "$CALLEE" ] && [ "${CALLEE_MODE:-faithful}" = translated ]; then CONTRACT_ARGS+=(--callee "$OUT/callee"); fi

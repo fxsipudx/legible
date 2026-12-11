@@ -573,7 +573,7 @@ Corrections to this document: the GLDERIVE domain run's isolated cage caught 35 
 
 Not changed, and why: `CobolRuntime.CMPLOG` is a static, unsynchronised list, which is safe because the harness runs single-threaded and only one oracle probe logs at a time; comparison site ids share the generator's temporary-name counter, so they are unique but not contiguous, which is all the search needs.
 
-Open points from the review: the compositional contracts lived in Perl patches rather than in `legible verify-java` itself, so `--black-box` did not get them (addressed below, "Contracts native to verify-java"); module configs relied on hand-counted byte offsets (addressed below); and no real model-written Java candidate has yet been run through the sequential cage or swapped into the live EOD pipeline (still open).
+Open points from the review: the compositional contracts lived in Perl patches rather than in `legible verify-java` itself, so `--black-box` did not get them (addressed below, "Contracts native to verify-java"); module configs relied on hand-counted byte offsets (addressed below); and no real model-written Java candidate had been run through the sequential cage or swapped into the live EOD pipeline (addressed below, "Real agent-written Java in the live EOD").
 
 ### Contracts configured by field name
 
@@ -619,6 +619,55 @@ A fresh `setup.sh` on PAYLIMIT with the rewritten scripts:
 - `--callee`: a caller mutant that is equivalent only if the callee really runs is caught under the mock and passes when coupled.
 
 Malformed contract input fails with `status=error`.
+
+### Real agent-written Java in the live EOD (2026-12-11)
+
+Everything above judges mechanical mutants. The open question from the review was what happens with Java an AI agent actually writes.
+
+**Ground truth: the live end-of-day.** `hybrid/shim.c` is a GnuCOBOL-callable C module with the module's name. On the first call it starts a JVM inside the batch step, so one JVM serves one COBOL run unit. Each `CALL` from the unchanged COBOL callers goes to `LegibleBridge`, which runs the Java on the caller's parameter block. The Java's own `CALL 'DATEUTIL'` returns to the real COBOL through `cob_call`. `hybrid/hybrid.sh` swaps the shim in and runs the full 32-step EOD, which takes about 6 s. Controls (`results/2026-12-11-agent-candidates/hybrid-controls.tsv`):
+- **Stage-0 translation of each of the three modules:** 0 changed sections, with the baseline's return code.
+- **Stage-0 translation of PAYLIMIT mutant 040:** changes exactly the 31 sections the native COBOL mutant changes.
+- **A candidate that throws:** the EOD stops with return code 97, and the shim reports the error.
+
+**Candidates.** SWE-2.1 Medium (Devin), the model and prompt of the earlier black-box benchmark (`prompt-PAYLIMIT.md`), wrote idiomatic Java for each module, two runs per module. Each agent got:
+- a black-box workspace: `oracle.jar`, `layout.txt`, the COBOL source and its copybooks
+- today's check, built from the pre-contract commit caec60a, so it has neither the contract options nor their code
+
+Each agent iterated until `verify-java --valid-only --standalone-candidate` passed. All six did, in 5–16 verifier calls. Audit:
+- runtime files byte-identical to the originals
+- no access to the repo or to other runs
+- no network
+- no inspection of `oracle.jar`
+
+**A first attempt that was set aside.** The first attempt gave the agents the current binary. Both agents that finished read `verify-java --help`; one also ran `strings` on the binary to read the contract code, and they iterated with `--boundary --search --sequence`. Those two candidates are kept as a separate condition (`flags-rep1`), not counted as today's workflow.
+
+**Result** (`judged.tsv`). Seed 1, 2,000 runs, `--standalone-candidate`:
+
+| Candidate | Graded check (isolated, valid only) | Isolated (stock fuzzer) | Coupled | Sequential | Live EOD |
+|---|---|---|---|---|---|
+| PAYLIMIT stock rep 1 | pass | fail (run 158) | pass | pass | 0 sections changed |
+| PAYLIMIT stock rep 2 | pass | fail (run 158) | pass | pass | 0 |
+| CTRRULE stock rep 1 | pass | fail (run 11) | pass | pass | 0 |
+| CTRRULE stock rep 2 | pass | pass | pass | pass | 0 |
+| GLDERIVE stock rep 1 | pass | pass | pass | pass | 0 |
+| GLDERIVE stock rep 2 | pass | pass | pass | pass | 0 |
+| PAYLIMIT flags rep 1 | pass | fail (run 158) | pass | pass | 0 |
+| CTRRULE flags rep 1 | pass | fail (run 11) | pass | pass | 0 |
+
+The sequential cage was run again on every candidate with seeds 2–6. That's 10,000 more runs per candidate, with 4 calls each, and all passed (`sequential-seeds.tsv`).
+
+**What this shows.**
+1. **No compositional gap on these modules.** Every candidate that passed today's graded check is correct in the live EOD. The hypothesis behind the mutant study was that a single-file pass routinely hides cross-call, callee or upstream-input bugs. On these three modules, with this model and two runs each, it did not occur once.
+   - The mutants change behaviour where the isolated cage is blind: state across calls, a callee's real answer, inputs the stock fuzzer doesn't produce.
+   - The agents wrote stateless code that passes the caller's bytes to DATEUTIL and handles valid inputs correctly.
+   - So the mutant miss rate (71% of EOD-changing mutants) measures what the isolated cage can miss, not how often agent-written code falls into it.
+2. **No false alarms from the new cage.** It passed all 8 candidates the EOD accepts. That's 16 judgements at seed 1 plus 40 further sequential seeds. It's evidence that the recorded, domain, boundary and search contracts stay inside what the real pipeline does, as intended.
+3. **The isolated cage's failures were false alarms here.** Its 4 failures on agent code (PAYLIMIT ×3, CTRRULE ×2 incl. flags) all come from invalid data that the EOD never supplies. In PAYLIMIT the input date field holds raw `0xFF` bytes: COBOL's `MOVE` to the numeric DATEUTIL field normalises them, while the Java copies them through.
+
+**Limits.**
+- Three small modules (215–322 lines), one model, two runs each, and one business day as ground truth.
+- The modules are leaf-like: one callee, no files, no state kept across calls by design. The compositional failure modes need code where an agent has to get cross-call state, a callee's side effects or a multi-record protocol right. CTRSCAN, PAYPROC and the GL reconciliation chain are the next candidates.
+- The live-EOD bridge (`hybrid/`) is what makes that test cheap: about 6 s per candidate, with the batch unchanged.
 
 ## What pure determinism already covers
 

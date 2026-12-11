@@ -1,0 +1,7 @@
+module	candidate	model	steps	verify_java_calls	input_tokens	cached_tokens	output_tokens
+PAYLIMIT	stock-rep1	SWE-2.1 Medium	40	16	1888811	1658272	29077
+CTRRULE	stock-rep1	SWE-2.1 Medium	21	8	379649	338336	6858
+GLDERIVE	stock-rep1	SWE-2.1 Medium	24	6	553983	506432	8572
+PAYLIMIT	stock-rep2	SWE-2.1 Medium	31	15	1298093	1037664	23422
+CTRRULE	stock-rep2	SWE-2.1 Medium	27	5	659267	519168	14502
+GLDERIVE	stock-rep2	SWE-2.1 Medium	23	5	525526	444736	9129

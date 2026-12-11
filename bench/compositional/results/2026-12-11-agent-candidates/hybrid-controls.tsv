@@ -1,0 +1,6 @@
+module	java_in_eod	eod_rc	shim_errors	eod_changed	note
+PAYLIMIT	stage0	4	0	none	Legible's Stage-0 translation
+CTRRULE	stage0	4	0	none	Legible's Stage-0 translation
+GLDERIVE	stage0	4	0	none	Legible's Stage-0 translation
+PAYLIMIT	mutant-040	4	0	31 sections	Stage-0 of COBOL mutant 040; same 31 sections as the native COBOL mutant (results/2026-12-09-paylimit-search)
+PAYLIMIT	throws	97	4	all later steps	candidate that throws: EOD stops, shim reports it

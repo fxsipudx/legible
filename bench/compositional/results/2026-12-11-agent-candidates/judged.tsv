@@ -1,0 +1,9 @@
+module	candidate	graded_isolated_valid_only	isolated	coupled	sequential	eod_rc	shim_errors	eod_changed
+PAYLIMIT	stock-rep1	status=ok runs=2000	status=mismatch run=158 seed=1	status=ok runs=2000	status=ok runs=2000	4	0	none
+PAYLIMIT	stock-rep2	status=ok runs=2000	status=mismatch run=158 seed=1	status=ok runs=2000	status=ok runs=2000	4	0	none
+CTRRULE	stock-rep1	status=ok runs=2000	status=mismatch run=11 seed=1	status=ok runs=2000	status=ok runs=2000	4	0	none
+CTRRULE	stock-rep2	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+GLDERIVE	stock-rep1	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+GLDERIVE	stock-rep2	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	status=ok runs=2000	4	0	none
+PAYLIMIT	flags-rep1	status=ok runs=2000	status=mismatch run=158 seed=1	status=ok runs=2000	status=ok runs=2000	4	0	none
+CTRRULE	flags-rep1	status=ok runs=2000	status=mismatch run=11 seed=1	status=ok runs=2000	status=ok runs=2000	4	0	none
