@@ -33,3 +33,11 @@ Do not commit those machine-specific environment settings to Cargo config.
 ## Local corpora
 
 `corpora/` is intentionally gitignored. The ORCA mirror currently lives at `corpora/orca`.
+
+## Mandatory bounded execution (no infinite loops)
+
+Never execute untrusted/mutated COBOL binaries, JVM harnesses, or agent sub-processes without an enforced process-group timeout:
+- `legible verify-java` enforces a process-group wall-clock timeout by default (`60000` ms; override with `--timeout-ms MS` or `LEGIBLE_VERIFY_TIMEOUT_MS`), killing `-PGID` and exiting `124` (`status=timeout`).
+- Shell scripts executing native `cobc` drivers, unit tests, or EOD pipelines must invoke them via `bench/compositional/run-bounded.pl <wall_secs> <cmd...>` (`run_bounded` in `bench/compositional/common.sh`), which creates a new session (`setsid`), applies a kernel `ulimit -t` CPU ceiling, and kills `-PGID` with exit `124` on timeout.
+- Python benchmark runners spawning `subprocess` children must always set `start_new_session=True`, pass an explicit `timeout=`, and call `os.killpg(proc.pid, signal.SIGKILL)` on `TimeoutExpired`.
+

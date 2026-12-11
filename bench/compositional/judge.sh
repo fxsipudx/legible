@@ -19,8 +19,14 @@ fi
 make_lib "$W/lib" "$W/$MODULE.$MODULE_EXT"
 
 if [ -n "$UT" ] && [ -x "$CB/build/bin/$UT" ]; then
-  ut=$(cd "$W" && COB_LIBRARY_PATH="$W/lib" "$CB/build/bin/$UT" 2>&1 | grep -o 'FAILED=[0-9]*' | sed 's/FAILED=0*//; s/^$/0/')
-  [ -z "$ut" ] && ut=crash
+  ut_rc=0
+  ut_out=$(cd "$W" && COB_LIBRARY_PATH="$W/lib" run_bounded "$LEGIBLE_UT_TIMEOUT" "$CB/build/bin/$UT" 2>&1) || ut_rc=$?
+  if [ "$ut_rc" = 124 ]; then
+    ut=timeout
+  else
+    ut=$(printf '%s\n' "$ut_out" | grep -o 'FAILED=[0-9]*' | sed 's/FAILED=0*//; s/^$/0/')
+    [ -z "$ut" ] && ut=crash
+  fi
 else
   ut=-
 fi
@@ -34,7 +40,7 @@ cage() { # $1 template dir, $2 cage name; remaining args: verify-java options
   # shellcheck disable=SC2086 # ENVS: the hand-tuned configuration's env gates (COUPLED_ENV)
   local r; r=$(cd "$ROOT" && env -u DATE_CONTRACT -u AMOUNT_CONTRACT ${ENVS:-} \
     target/release/legible verify-java --dir "$d" --runs 2000 --seed 1 --concise "$@" "${JAVA_ARGS[@]}" 2>&1 | grep -o 'status=[a-z]*' | head -1)
-  case $r in status=ok) echo pass ;; status=mismatch) echo KILL ;; *) echo err ;; esac
+  case $r in status=ok) echo pass ;; status=mismatch | status=timeout) echo KILL ;; *) echo err ;; esac
 }
 build_contract_args
 a=$(cage "$OUT/cage-mock" cage-mock)
@@ -42,6 +48,10 @@ d=$(ENVS="${COUPLED_ENV:-}" cage "$OUT/cage-coupled" cage-coupled "${CONTRACT_AR
 q=$(ENVS="${COUPLED_ENV:-}" cage "$OUT/cage-coupled" cage-sequential "${CONTRACT_ARGS[@]}" --sequence "${SEQUENCE_LEN:-4}")
 
 run_eod_eval "$W/lib" "$W" "$W/snap"; rc=$?
-changed=$(diff -rq "$OUT/snap-base" "$W/snap" 2>&1 | sed -E 's#^Files .*/snap-base/([^ ]+) and .*#\1#; s#^Only in [^:]*: ##' | sort -u | paste -sd, -)
-[ -z "$changed" ] && changed=none
+if [ "$rc" = 124 ]; then
+  changed=timeout
+else
+  changed=$(diff -rq "$OUT/snap-base" "$W/snap" 2>&1 | sed -E 's#^Files .*/snap-base/([^ ]+) and .*#\1#; s#^Only in [^:]*: ##' | sort -u | paste -sd, -)
+  [ -z "$changed" ] && changed=none
+fi
 printf "%s\tok\t%s\t%s\t%s\t%s\t%s\t%s\n" "$id" "$ut" "$a" "$d" "$rc" "$changed" "$q"

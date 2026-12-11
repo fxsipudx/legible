@@ -56,14 +56,28 @@ swap_input() { # ROOT INPUT-DIR: replace the shadow root's daily input directory
   ln -s "$2" "$1/data/input"
 }
 
-run_init() { # ROOT WORKDIR [BUSDATE PREVDATE NEXTDATE]
-  ( export CB_ROOT="$1" CB_WORK="$2"
-    if [ -n "${3:-}" ]; then export BUSDATE="$3" PREVDATE="$4" NEXTDATE="$5"; fi
-    "$CB/scripts/init-data.sh" > /dev/null 2>&1 )
+LEGIBLE_INIT_TIMEOUT="${LEGIBLE_INIT_TIMEOUT:-30}"
+LEGIBLE_EOD_TIMEOUT="${LEGIBLE_EOD_TIMEOUT:-45}"
+LEGIBLE_UT_TIMEOUT="${LEGIBLE_UT_TIMEOUT:-15}"
+LEGIBLE_VERIFY_TIMEOUT_MS="${LEGIBLE_VERIFY_TIMEOUT_MS:-45000}"
+export LEGIBLE_VERIFY_TIMEOUT_MS
+
+run_bounded() { # WALL_SECS CMD [ARGS...]
+  perl "$HERE/run-bounded.pl" "$@"
 }
 
-run_steps() { # ROOT WORKDIR LOG: run-eod in an already-initialized work directory
-  ( export CB_ROOT="$1" CB_WORK="$2"; "$CB/scripts/run-eod.sh" > "$3" 2>&1 )
+run_init() { # ROOT WORKDIR [BUSDATE PREVDATE NEXTDATE]
+  if [ -n "${3:-}" ]; then
+    CB_ROOT="$1" CB_WORK="$2" BUSDATE="$3" PREVDATE="$4" NEXTDATE="$5" \
+      run_bounded "$LEGIBLE_INIT_TIMEOUT" "$CB/scripts/init-data.sh" > /dev/null 2>&1
+  else
+    CB_ROOT="$1" CB_WORK="$2" \
+      run_bounded "$LEGIBLE_INIT_TIMEOUT" "$CB/scripts/init-data.sh" > /dev/null 2>&1
+  fi
+}
+
+run_steps() { # ROOT WORKDIR LOG: bounded run-eod in an already-initialized work directory
+  CB_ROOT="$1" CB_WORK="$2" run_bounded "$LEGIBLE_EOD_TIMEOUT" "$CB/scripts/run-eod.sh" > "$3" 2>&1
 }
 
 # run_eod ROOTDIR LIBDIR WORKDIR LOG [SEED-DIR [INPUT-DIR]]: fresh init plus full EOD.
@@ -81,7 +95,7 @@ reload_daily_input() {
   ( export CB_ROOT="$r" CB_WORK="$w"
     . "$CB/scripts/env.sh"
     cat "$inputdir"/daytran-*.psv > "$DD_TRANSEED"
-    DD_TRANOUT="$DD_TRANIN" "$CB/build/bin/LDTRAN" DAY > "$log" 2>&1 )
+    DD_TRANOUT="$DD_TRANIN" run_bounded "$LEGIBLE_INIT_TIMEOUT" "$CB/build/bin/LDTRAN" DAY > "$log" 2>&1 )
 }
 
 ensure_unseen_inputs() {

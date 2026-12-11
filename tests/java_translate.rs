@@ -3049,3 +3049,81 @@ fn repeated_callee_options_couple_multiple_callees_in_one_run_unit() {
     );
     assert_eq!(verify_status(&sequential), "status=ok runs=100");
 }
+
+#[test]
+fn verify_java_and_run_bounded_kill_infinite_loops_without_orphan_processes() {
+    let dir = temp_dir("bounded-timeout");
+    let src = dir.join("SPIN.cbl");
+    fs::write(
+        &src,
+        concat!(
+            "       IDENTIFICATION DIVISION.\n",
+            "       PROGRAM-ID. SPIN.\n",
+            "       LINKAGE SECTION.\n",
+            "       01  LK-X PIC X.\n",
+            "       PROCEDURE DIVISION USING LK-X.\n",
+            "           GOBACK.\n",
+        ),
+    )
+    .unwrap();
+    let out_dir = dir.join("out");
+    assert_success(&translate(&src, &out_dir), "translate SPIN failed");
+    fs::write(
+        out_dir.join("CandidateProgram.java"),
+        r#"public class CandidateProgram implements ProgramContract {
+  @Override
+  public void execute(ProgramContext ctx) {
+    long x = 1;
+    while (x != 0) { x = (x + 2) | 1; }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let timed_out = verify_java_with(&out_dir, 10, &["--timeout-ms", "1500"]);
+    assert_eq!(timed_out.status.code(), Some(124));
+    assert!(
+        started.elapsed().as_secs() < 15,
+        "verify-java timeout took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        String::from_utf8_lossy(&timed_out.stdout)
+            .contains("verify-java status=timeout phase=java"),
+        "stdout: {}",
+        String::from_utf8_lossy(&timed_out.stdout)
+    );
+
+    let pid_file = dir.join("child.pid");
+    let bounded = repo_root().join("bench/compositional/run-bounded.pl");
+    let started_pl = std::time::Instant::now();
+    let res = run({
+        let mut cmd = Command::new("perl");
+        cmd.arg(&bounded).arg("1").arg("sh").arg("-c").arg(format!(
+            "perl -e '1 while 1' & echo $! > \"{}\"; wait",
+            pid_file.display()
+        ));
+        cmd
+    });
+    assert_eq!(res.status.code(), Some(124));
+    assert!(started_pl.elapsed().as_secs() < 10);
+    let child_pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let alive = Command::new("kill")
+        .args(["-0", &child_pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(
+        !alive,
+        "grandchild process {child_pid} survived run-bounded.pl"
+    );
+}

@@ -13,7 +13,7 @@ fn usage() -> ! {
     eprintln!("  legible --index-dir DIR --index-query QUERY [--index-query QUERY]... [--format text|jsonl] [--out FILE]");
     eprintln!("  legible translate <program.cbl> --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--package PKG] [--black-box] [--javac PATH] [--jar PATH]");
     eprintln!("  legible translate --batch DIR --to java --out-dir DIR [--copy-path DIR]... [--source-format auto|fixed|free] [--encoding ENC] [--jobs N] [--black-box] [--javac PATH] [--jar PATH]");
-    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--concise] [--javac PATH] [--java PATH]");
+    eprintln!("  legible verify-java --dir DIR [--runs N] [--seed S] [--valid-only] [--standalone-candidate] [--concise] [--timeout-ms MS] [--javac PATH] [--java PATH]");
     eprintln!("      contracts: [--sequence K] [--recorded FILE] [--domain FILE] [--boundary] [--search] [--callee TRANSLATED-DIR]... [--linkage NAME]");
     process::exit(2);
 }
@@ -556,6 +556,11 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     let mut standalone = false;
     let mut valid_only = false;
     let mut concise = false;
+    let mut timeout_ms: u64 = env::var("LEGIBLE_VERIFY_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(60_000);
     let mut javac: Option<PathBuf> = None;
     let mut java: Option<PathBuf> = None;
     // upstream contracts, passed through to the generated harness (see CONTRACTS_JAVA in java.rs)
@@ -639,6 +644,20 @@ fn run_verify_java_cli(args: &[String]) -> ! {
             "--standalone-candidate" => standalone = true,
             "--valid-only" => valid_only = true,
             "--concise" => concise = true,
+            "--timeout-ms" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                timeout_ms = args[i].parse().unwrap_or_else(|_| {
+                    eprintln!("--timeout-ms must be a positive integer");
+                    process::exit(2);
+                });
+                if timeout_ms == 0 {
+                    eprintln!("--timeout-ms must be a positive integer");
+                    process::exit(2);
+                }
+            }
             "--javac" => {
                 i += 1;
                 if i >= args.len() {
@@ -766,8 +785,12 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         .args(&sources)
         .args(&callee_sources)
         .current_dir(&dir);
-    let compile_out = match compile.output() {
-        Ok(output) => output,
+    let compile_out = match run_command_bounded(&mut compile, timeout_ms) {
+        Ok(Some(output)) => output,
+        Ok(None) => {
+            println!("verify-java status=timeout phase=javac timeout_ms={timeout_ms}");
+            process::exit(124);
+        }
         Err(err) => {
             eprintln!("verify-java: failed to execute {}: {err}", javac.display());
             process::exit(1);
@@ -789,7 +812,8 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     } else {
         classes.display().to_string()
     };
-    let run_out = match process::Command::new(&java)
+    let mut run_cmd = process::Command::new(&java);
+    run_cmd
         .arg("-XX:-UsePerfData")
         .arg("-cp")
         .arg(&class_path)
@@ -800,10 +824,13 @@ fn run_verify_java_cli(args: &[String]) -> ! {
         .arg(seed.to_string())
         .args(valid_only.then_some("--valid-only"))
         .args(&harness_args)
-        .current_dir(&dir)
-        .output()
-    {
-        Ok(output) => output,
+        .current_dir(&dir);
+    let run_out = match run_command_bounded(&mut run_cmd, timeout_ms) {
+        Ok(Some(output)) => output,
+        Ok(None) => {
+            println!("verify-java status=timeout phase=java timeout_ms={timeout_ms}");
+            process::exit(124);
+        }
         Err(err) => {
             eprintln!("verify-java: failed to execute {}: {err}", java.display());
             process::exit(1);
@@ -814,6 +841,71 @@ fn run_verify_java_cli(args: &[String]) -> ! {
     print!("{stdout}");
     eprint!("{stderr}");
     process::exit(run_out.status.code().unwrap_or(1));
+}
+
+fn run_command_bounded(
+    command: &mut process::Command,
+    timeout_ms: u64,
+) -> std::io::Result<Option<process::Output>> {
+    use std::io::Read as _;
+    use std::time::Duration;
+
+    command
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let mut child_stdout = child.stdout.take();
+    let mut child_stderr = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = child_stdout.take() {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = child_stderr.take() {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            {
+                let _ = process::Command::new("kill")
+                    .args(["-KILL", &format!("-{pid}")])
+                    .stdout(process::Stdio::null())
+                    .stderr(process::Stdio::null())
+                    .status();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(status.map(|status| process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 /// Prepares a coupled callee from a `legible translate` output directory: its Stage0Program is
