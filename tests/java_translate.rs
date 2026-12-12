@@ -1784,6 +1784,140 @@ fn subscripted_88_conditions_match_cobc_and_unresolved_conditions_are_reported()
     );
 }
 
+/// `A = 'Y' AND B = 'A' AND NOT WS-IS-CORPORATE` (PAYLIMIT) and `BAL > 0 AND NOT ACCT-CLOSED`
+/// (INTACCR) used to expand the negated condition name as an abbreviated relation object:
+/// `B NOT = "WS-IS-CORPORATE"`, comparing against the name's spelling, so the exception never
+/// applied. Genuine abbreviations (`X = 'A' OR 'B'`, `N > 1 AND NOT 5`) must keep working.
+#[test]
+fn negated_condition_names_in_combined_conditions_match_cobc() {
+    let dir = temp_dir("negated-88-abbrev");
+    let program = dir.join("NOT88.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NOT88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-NEW           PIC X VALUE 'Y'.
+       01  WS-GROUP         PIC X VALUE 'A'.
+       01  WS-CORP-FLAG     PIC X VALUE 'Y'.
+           88  WS-IS-CORPORATE  VALUE 'Y'.
+       01  WS-BAL           PIC S9(5)V99 COMP-3 VALUE 100.
+       01  WS-STATUS        PIC X VALUE 'C'.
+           88  ACCT-CLOSED      VALUE 'C'.
+           88  ACCT-ESCHEATED   VALUE 'E'.
+       01  WS-N             PIC 9 VALUE 3.
+       01  WS-RES           PIC X(8) VALUE ALL '-'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF WS-NEW = 'Y' AND WS-GROUP = 'A'
+              AND NOT WS-IS-CORPORATE
+               MOVE 'L' TO WS-RES(1:1)
+           END-IF
+           IF WS-BAL > 0 AND NOT ACCT-CLOSED AND NOT ACCT-ESCHEATED
+               MOVE 'I' TO WS-RES(2:1)
+           END-IF
+           MOVE 'N' TO WS-CORP-FLAG
+           MOVE 'A' TO WS-STATUS
+           IF WS-NEW = 'Y' AND WS-GROUP = 'A'
+              AND NOT WS-IS-CORPORATE
+               MOVE 'R' TO WS-RES(3:1)
+           END-IF
+           IF WS-BAL > 0 AND NOT ACCT-CLOSED AND NOT ACCT-ESCHEATED
+               MOVE 'A' TO WS-RES(4:1)
+           END-IF
+           IF WS-GROUP = 'B' OR 'A'
+               MOVE 'O' TO WS-RES(5:1)
+           END-IF
+           IF WS-N > 1 AND NOT 5
+               MOVE 'N' TO WS-RES(6:1)
+           END-IF
+           IF WS-N > 1 AND NOT 3
+               MOVE 'X' TO WS-RES(7:1)
+           END-IF
+           DISPLAY "RES=" WS-RES
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate NOT88 failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unhandled=0"),
+        "unexpected unhandled: {stdout}"
+    );
+    let source = fs::read_to_string(out_dir.join("Stage0Program.java")).unwrap();
+    for name in ["WS-IS-CORPORATE", "ACCT-CLOSED", "ACCT-ESCHEATED"] {
+        assert!(
+            !source.contains(&format!("\"{name}\")")),
+            "{name} was compared as a string literal"
+        );
+    }
+    assert_success(&verify_java(&out_dir, 10, false), "verify NOT88 failed");
+
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, "RES=--RAONX-\n");
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("not88-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile NOT88 failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native NOT88 failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), stage_text);
+    }
+
+    // A name that is neither a data item nor a condition is reported at translation time.
+    let unknown = dir.join("UNKNAME.CBL");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNKNAME.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-A             PIC X(4) VALUE 'ABCD'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF WS-A = NO-SUCH-NAME
+               DISPLAY 'SAME'
+           END-IF
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unk-out");
+    let output = translate(&unknown, &unknown_out);
+    let manifest = fs::read_to_string(unknown_out.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("data name NO-SUCH-NAME"),
+        "unresolved data name not reported: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 #[test]
 fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_bypass() {
     let dir = temp_dir("audit-regressions");
