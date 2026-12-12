@@ -907,7 +907,9 @@ fn cobol_semantics_entry_odo_file_status_hex_and_verbose_conditions() {
         "READ did not update FILE STATUS"
     );
     assert!(
-        stage0.contains(")).compareTo(CobolRuntime.readDisplayDecimal") && stage0.contains(") < 0"),
+        stage0.contains("CobolRuntime.cmp(")
+            && stage0.contains(", CobolRuntime.readDisplayDecimal(")
+            && stage0.contains(") < 0"),
         "verbose LESS THAN comparison missing"
     );
     assert!(
@@ -1642,6 +1644,280 @@ fn figurative_constants_88_thru_qualified_88_and_evaluate_zeros_match_cobc() {
     }
 }
 
+/// Subscripted level-88 condition names on an OCCURS table (here a REDEFINES of VALUE
+/// FILLERs, searched by index, as in the core-banking AML high-risk-country table) used to
+/// translate to the constant `(BigDecimal.ZERO).signum() != 0`: always false, never reported.
+#[test]
+fn subscripted_88_conditions_match_cobc_and_unresolved_conditions_are_reported() {
+    let dir = temp_dir("subscripted-88");
+    let program = dir.join("SUB88.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SUB88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  CTRY-VALUES.
+           05  FILLER PIC X(03) VALUE 'IRB'.
+           05  FILLER PIC X(03) VALUE 'NGG'.
+           05  FILLER PIC X(03) VALUE 'HTG'.
+       01  CTRY-TABLE REDEFINES CTRY-VALUES.
+           05  CTRY-ENTRY OCCURS 3 TIMES INDEXED BY CT-IDX.
+               10  CTRY-CODE        PIC X(02).
+               10  CTRY-LEVEL       PIC X(01).
+                   88  CTRY-BLACK   VALUE 'B'.
+                   88  CTRY-GREY    VALUE 'G'.
+       01  WS-I             PIC 9 VALUE 1.
+       01  WS-WANT          PIC X(02) VALUE 'NG'.
+       01  WS-RES           PIC X(8) VALUE ALL '-'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           SET CT-IDX TO 1
+           SEARCH CTRY-ENTRY
+               AT END CONTINUE
+               WHEN CTRY-CODE(CT-IDX) = WS-WANT
+                   IF CTRY-GREY(CT-IDX)
+                       MOVE 'G' TO WS-RES(1:1)
+                   END-IF
+                   IF NOT CTRY-BLACK (CT-IDX)
+                       MOVE 'N' TO WS-RES(2:1)
+                   END-IF
+           END-SEARCH
+           EVALUATE TRUE
+               WHEN CTRY-BLACK(WS-I)
+                   MOVE 'B' TO WS-RES(3:1)
+               WHEN OTHER
+                   MOVE 'X' TO WS-RES(3:1)
+           END-EVALUATE
+           IF CTRY-GREY(1) OR CTRY-GREY(3)
+               MOVE 'O' TO WS-RES(4:1)
+           END-IF
+           SET CTRY-GREY(1) TO TRUE
+           IF CTRY-GREY(WS-I) AND CTRY-LEVEL(2) = 'G'
+               MOVE 'S' TO WS-RES(5:1)
+           END-IF
+           IF CTRY-BLACK(2)
+               MOVE 'W' TO WS-RES(6:1)
+           END-IF
+           DISPLAY "RES=" WS-RES "|" CTRY-VALUES
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate SUB88 failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unhandled=0"),
+        "unexpected unhandled: {stdout}"
+    );
+    let source = fs::read_to_string(out_dir.join("Stage0Program.java")).unwrap();
+    assert!(
+        !source.contains("ZERO).signum() != 0"),
+        "a condition was translated to a constant"
+    );
+    assert_success(&verify_java(&out_dir, 10, false), "verify SUB88 failed");
+
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, "RES=GNBOS---|IRGNGGHTG\n");
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("sub88-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile SUB88 failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native SUB88 failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), stage_text);
+    }
+
+    // A condition the translator cannot resolve is reported, not silently made false.
+    let unknown = dir.join("UNK88.CBL");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNK88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-RES           PIC X VALUE 'N'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF NO-SUCH-CONDITION(1)
+               MOVE 'Y' TO WS-RES
+           END-IF
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unk-out");
+    let output = translate(&unknown, &unknown_out);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("unhandled=0"),
+        "unresolved condition not reported: {stdout}"
+    );
+    let manifest = fs::read_to_string(unknown_out.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("condition NO-SUCH-CONDITION"),
+        "manifest does not name the unresolved condition: {manifest}"
+    );
+}
+
+/// `A = 'Y' AND B = 'A' AND NOT WS-IS-CORPORATE` (PAYLIMIT) and `BAL > 0 AND NOT ACCT-CLOSED`
+/// (INTACCR) used to expand the negated condition name as an abbreviated relation object:
+/// `B NOT = "WS-IS-CORPORATE"`, comparing against the name's spelling, so the exception never
+/// applied. Genuine abbreviations (`X = 'A' OR 'B'`, `N > 1 AND NOT 5`) must keep working.
+#[test]
+fn negated_condition_names_in_combined_conditions_match_cobc() {
+    let dir = temp_dir("negated-88-abbrev");
+    let program = dir.join("NOT88.CBL");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NOT88.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-NEW           PIC X VALUE 'Y'.
+       01  WS-GROUP         PIC X VALUE 'A'.
+       01  WS-CORP-FLAG     PIC X VALUE 'Y'.
+           88  WS-IS-CORPORATE  VALUE 'Y'.
+       01  WS-BAL           PIC S9(5)V99 COMP-3 VALUE 100.
+       01  WS-STATUS        PIC X VALUE 'C'.
+           88  ACCT-CLOSED      VALUE 'C'.
+           88  ACCT-ESCHEATED   VALUE 'E'.
+       01  WS-N             PIC 9 VALUE 3.
+       01  WS-RES           PIC X(8) VALUE ALL '-'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF WS-NEW = 'Y' AND WS-GROUP = 'A'
+              AND NOT WS-IS-CORPORATE
+               MOVE 'L' TO WS-RES(1:1)
+           END-IF
+           IF WS-BAL > 0 AND NOT ACCT-CLOSED AND NOT ACCT-ESCHEATED
+               MOVE 'I' TO WS-RES(2:1)
+           END-IF
+           MOVE 'N' TO WS-CORP-FLAG
+           MOVE 'A' TO WS-STATUS
+           IF WS-NEW = 'Y' AND WS-GROUP = 'A'
+              AND NOT WS-IS-CORPORATE
+               MOVE 'R' TO WS-RES(3:1)
+           END-IF
+           IF WS-BAL > 0 AND NOT ACCT-CLOSED AND NOT ACCT-ESCHEATED
+               MOVE 'A' TO WS-RES(4:1)
+           END-IF
+           IF WS-GROUP = 'B' OR 'A'
+               MOVE 'O' TO WS-RES(5:1)
+           END-IF
+           IF WS-N > 1 AND NOT 5
+               MOVE 'N' TO WS-RES(6:1)
+           END-IF
+           IF WS-N > 1 AND NOT 3
+               MOVE 'X' TO WS-RES(7:1)
+           END-IF
+           DISPLAY "RES=" WS-RES
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate NOT88 failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unhandled=0"),
+        "unexpected unhandled: {stdout}"
+    );
+    let source = fs::read_to_string(out_dir.join("Stage0Program.java")).unwrap();
+    for name in ["WS-IS-CORPORATE", "ACCT-CLOSED", "ACCT-ESCHEATED"] {
+        assert!(
+            !source.contains(&format!("\"{name}\")")),
+            "{name} was compared as a string literal"
+        );
+    }
+    assert_success(&verify_java(&out_dir, 10, false), "verify NOT88 failed");
+
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, "RES=--RAONX-\n");
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("not88-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile NOT88 failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native NOT88 failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), stage_text);
+    }
+
+    // A name that is neither a data item nor a condition is reported at translation time.
+    let unknown = dir.join("UNKNAME.CBL");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNKNAME.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-A             PIC X(4) VALUE 'ABCD'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           IF WS-A = NO-SUCH-NAME
+               DISPLAY 'SAME'
+           END-IF
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unk-out");
+    let output = translate(&unknown, &unknown_out);
+    let manifest = fs::read_to_string(unknown_out.join("manifest.json")).unwrap();
+    assert!(
+        manifest.contains("data name NO-SUCH-NAME"),
+        "unresolved data name not reported: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 #[test]
 fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_bypass() {
     let dir = temp_dir("audit-regressions");
@@ -1795,4 +2071,838 @@ fn audit_regressions_cli_guards_batch_collisions_unicode_copy_and_standalone_byp
     );
     let entries = fs::read_dir(&batch_out).unwrap().count();
     assert_eq!(entries, 2, "expected 2 distinct output directories");
+}
+
+fn run_unit_program(name: &str, initial: bool) -> String {
+    format!(
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. {name}{initial}.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-CALLS          PIC 9(3) VALUE 0.
+       01  WS-TABLE-VALUES   PIC X(3) VALUE 'ABC'.
+       01  WS-TABLE REDEFINES WS-TABLE-VALUES.
+           05  WS-ENTRY PIC X OCCURS 3 TIMES INDEXED BY WS-IDX.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-KEY    PIC X.
+           05  LK-COUNT  PIC 9(3).
+           05  LK-FOUND  PIC X.
+       PROCEDURE DIVISION USING LK-PARMS.
+       MAIN-PARA.
+           ADD 1 TO WS-CALLS
+           IF WS-CALLS = 1
+               SET WS-IDX TO 1
+           END-IF
+           MOVE WS-CALLS TO LK-COUNT
+           MOVE 'N' TO LK-FOUND
+           SEARCH WS-ENTRY
+               WHEN WS-ENTRY(WS-IDX) = LK-KEY
+                   MOVE 'Y' TO LK-FOUND
+           END-SEARCH
+           GOBACK.
+"#,
+        initial = if initial { " IS INITIAL" } else { "" }
+    )
+}
+
+/// WORKING-STORAGE and INDEXED BY values persist across CALLs within a run unit; a serial
+/// SEARCH continues from the current index and leaves it past the table when it fails;
+/// IS INITIAL programs start fresh on every CALL. Expected values are GnuCOBOL 3.2 output.
+#[test]
+fn run_unit_state_persists_across_calls_unless_is_initial() {
+    let dir = temp_dir("run-unit-state");
+    let driver = r#"public class RunUnitDriver {
+  public static void main(String[] args) {
+    ProgramContext ctx = new ProgramContext();
+    StringBuilder out = new StringBuilder();
+    for (char key : "BAC".toCharArray()) {
+      byte[] parms = ctx.arg(0, "LK-PARMS", 5);
+      parms[0] = (byte) key;
+      new Stage0Program().execute(ctx);
+      out.append(new String(parms, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+    }
+    System.out.print(out);
+  }
+}
+"#;
+    let mut sources = Vec::new();
+    for (name, initial, expected) in [
+        ("RUNUNIT", false, "B001Y\nA002N\nC003N\n"),
+        ("RUNINIT", true, "B001Y\nA001Y\nC001Y\n"),
+    ] {
+        let program = dir.join(format!("{name}.cbl"));
+        fs::write(&program, run_unit_program(name, initial)).unwrap();
+        sources.push(program.clone());
+        let out_dir = dir.join(name);
+        assert_success(&translate(&program, &out_dir), "translate failed");
+        // compiles the project into out_dir/classes; single-call fuzzing must still pass
+        assert_success(&verify_java(&out_dir, 50, false), "verify-java failed");
+        let test_dir = dir.join(format!("{name}-driver"));
+        fs::create_dir_all(&test_dir).unwrap();
+        let stage0 = compile_and_run_driver(&test_dir, &out_dir, "RunUnitDriver", driver);
+        assert_eq!(stage0, expected, "{name}: Stage-0 run-unit behaviour");
+    }
+
+    if let Some(cobc) = cobc_tool() {
+        let main = dir.join("DRV.cbl");
+        fs::write(
+            &main,
+            r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. DRV.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-PARMS.
+           05  WS-KEY    PIC X.
+           05  WS-COUNT  PIC 9(3).
+           05  WS-FOUND  PIC X.
+       01  WS-KEYS   PIC X(3) VALUE 'BAC'.
+       01  WS-I      PIC 9.
+       PROCEDURE DIVISION.
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 3
+               MOVE WS-KEYS(WS-I:1) TO WS-KEY
+               CALL 'RUNUNIT' USING WS-PARMS
+               DISPLAY WS-PARMS
+           END-PERFORM
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 3
+               MOVE WS-KEYS(WS-I:1) TO WS-KEY
+               CALL 'RUNINIT' USING WS-PARMS
+               DISPLAY WS-PARMS
+           END-PERFORM
+           STOP RUN.
+"#,
+        )
+        .unwrap();
+        let native = dir.join("drv-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command
+                .arg("-x")
+                .arg("-o")
+                .arg(&native)
+                .arg(&main)
+                .args(&sources);
+            command
+        });
+        assert_success(&compile, "cobc compile run-unit driver failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native run-unit driver failed");
+        assert_eq!(
+            String::from_utf8_lossy(&native_run.stdout),
+            "B001Y\nA002N\nC003N\nB001Y\nA001Y\nC001Y\n"
+        );
+    }
+}
+
+/// Intrinsic functions used by the core-banking, CardDemo and GenApp corpora. Expected values
+/// are GnuCOBOL 3.2 output; a differential run over 10,800 random inputs also matched cobc.
+/// An intrinsic the translator does not implement is reported, not silently replaced.
+#[test]
+fn intrinsics_match_cobc_and_unknown_intrinsics_are_reported() {
+    let dir = temp_dir("intrinsics");
+    let program = dir.join("INTRINS.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. INTRINS.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  A          PIC S9(5)V99 VALUE -52719.95.
+       01  B          PIC S9(5)V99 VALUE +47732.56.
+       01  D1         PIC 9(8) VALUE 20260930.
+       01  D2         PIC 9(8) VALUE 20230229.
+       01  T1         PIC X(12) VALUE '  -12.50 CR'.
+       01  T2         PIC X(12) VALUE '$1,234.56'.
+       01  T3         PIC X(12) VALUE '1C'.
+       01  R          PIC S9(8)V99 SIGN LEADING SEPARATE.
+       01  N          PIC S9(8) SIGN LEADING SEPARATE.
+       01  S          PIC X(20).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           COMPUTE R = FUNCTION MOD(A, B)
+           DISPLAY 'MOD=' R
+           COMPUTE R = FUNCTION REM(A B)
+           DISPLAY 'REM=' R
+           COMPUTE N = FUNCTION INTEGER(A)
+           DISPLAY 'INT=' N
+           COMPUTE N = FUNCTION INTEGER-PART(A)
+           DISPLAY 'IPT=' N
+           COMPUTE N = FUNCTION INTEGER-OF-DATE(D1)
+           DISPLAY 'IOD=' N
+           COMPUTE N = FUNCTION DATE-OF-INTEGER(N + 15)
+           DISPLAY 'DOI=' N
+           COMPUTE N = FUNCTION TEST-DATE-YYYYMMDD(D2)
+           DISPLAY 'TDY=' N
+           IF FUNCTION TEST-DATE-YYYYMMDD(D1) = 0
+               DISPLAY 'VALID'
+           END-IF
+           COMPUTE N = FUNCTION TEST-NUMVAL(T1)
+           DISPLAY 'TNV1=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL(T2)
+           DISPLAY 'TNV2=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL-C(T2)
+           DISPLAY 'TNC2=' N
+           COMPUTE N = FUNCTION TEST-NUMVAL(T3)
+           DISPLAY 'TNV3=' N
+           MOVE SPACES TO S
+           STRING '<' FUNCTION TRIM(T1) '>' DELIMITED BY SIZE INTO S
+           DISPLAY 'STR=' S '|'
+           DISPLAY 'DSP=' FUNCTION TRIM(T2) '|'
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate INTRINS failed");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("unhandled=0"),
+        "all intrinsics in INTRINS are implemented"
+    );
+    assert_success(&verify_java(&out_dir, 10, false), "verify INTRINS failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "MOD=+00042745.17\nREM=-00004987.39\nINT=-00052720\nIPT=-00052719\n\
+IOD=+00155501\nDOI=+20261015\nTDY=+00000003\nVALID\nTNV1=+00000010\nTNV2=+00000001\n\
+TNC2=+00000000\nTNV3=+00000003\nSTR=<-12.50 CR>         |\nDSP=$1,234.56|\n";
+    let stage_text = fs::read_to_string(&stage_stdout).unwrap();
+    assert_eq!(stage_text, expected);
+
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("intrins-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile INTRINS failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native INTRINS failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+
+    // RANDOM has no deterministic equivalent: it must be reported, not replaced by zero.
+    let unknown = dir.join("UNKNOWNF.cbl");
+    fs::write(
+        &unknown,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. UNKNOWNF.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  R          PIC 9V9(4).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           COMPUTE R = FUNCTION RANDOM(7)
+           DISPLAY R
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let unknown_out = dir.join("unknown-out");
+    let output = translate(&unknown, &unknown_out);
+    assert_success(&output, "translate UNKNOWNF failed");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("unhandled=1"),
+        "FUNCTION RANDOM must be reported as unhandled: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stage0 = fs::read_to_string(unknown_out.join("Stage0Program.java")).unwrap();
+    assert!(stage0.contains("CobolRuntime.unhandledNumeric(st.ctx.env"));
+    assert!(stage0.contains("FUNCTION RANDOM(7)"));
+}
+
+/// Numeric editing: floating insertion strings (`-(7)9.99`, `+++,++9.99`, `$$$,$$9.99`,
+/// `----.--`), CR/DB, asterisk fill, B insertion, and a decimal point inside the picture
+/// (`9999.99-`). Expected output is GnuCOBOL 3.2; differential runs over 864 picture/value
+/// pairs matched it except where a value overflows the field (see FINDINGS.md).
+#[test]
+fn numeric_edited_pictures_match_cobc() {
+    let dir = temp_dir("numeric-edited");
+    let program = dir.join("EDITPIC.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. EDITPIC.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  E1         PIC -(7)9.99.
+       01  E2         PIC +++,++9.99.
+       01  E3         PIC $$$,$$9.99.
+       01  E4         PIC ZZZ9.99CR.
+       01  E5         PIC ZZZ9.99DB.
+       01  E6         PIC ***,***.**.
+       01  E7         PIC 9999.99-.
+       01  E8         PIC ----.--.
+       01  E9         PIC 99B99B99.
+       01  E10        PIC Z9.99-.
+       01  VALS.
+           05 FILLER PIC S9(7)V9(3) VALUE 0.
+           05 FILLER PIC S9(7)V9(3) VALUE -5.
+           05 FILLER PIC S9(7)V9(3) VALUE 0.05.
+           05 FILLER PIC S9(7)V9(3) VALUE -1234.56.
+           05 FILLER PIC S9(7)V9(3) VALUE -0.004.
+       01  VALS-R REDEFINES VALS.
+           05 V PIC S9(7)V9(3) OCCURS 5.
+       01  I PIC 9.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           PERFORM VARYING I FROM 1 BY 1 UNTIL I > 5
+               MOVE V(I) TO E1 E2 E3 E4 E5 E6 E7 E8 E9 E10
+               DISPLAY '[' E1 '|' E2 '|' E3 '|' E4 '|' E5 ']'
+               DISPLAY '[' E6 '|' E7 '|' E8 '|' E9 '|' E10 ']'
+           END-PERFORM
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate EDITPIC failed");
+    assert_success(&verify_java(&out_dir, 10, false), "verify EDITPIC failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "[       0.00|     +0.00|     $0.00|   0.00  |   0.00  ]\n\
+[*******.**|0000.00 |       |00 00 00| 0.00 ]\n\
+[      -5.00|     -5.00|     $5.00|   5.00CR|   5.00DB]\n\
+[******5.00|0005.00-|  -5.00|00 00 05| 5.00-]\n\
+[       0.05|     +0.05|     $0.05|   0.05  |   0.05  ]\n\
+[*******.05|0000.05 |    .05|00 00 00| 0.05 ]\n\
+[   -1234.56| -1,234.56| $1,234.56|1234.56CR|1234.56DB]\n\
+[**1,234.56|1234.56-|-234.56|00 12 34|34.56-]\n\
+[       0.00|     +0.00|     $0.00|   0.00  |   0.00  ]\n\
+[*******.**|0000.00-|       |00 00 00| 0.00-]\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("editpic-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile EDITPIC failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native EDITPIC failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+}
+
+/// A run that exceeds the statement budget must fail loudly, never stop silently with RC 0.
+/// The disk runner's default budget is large enough for real batch runs; `--max-steps`
+/// lowers it.
+#[test]
+fn step_budget_exhaustion_is_reported_not_silent() {
+    let dir = temp_dir("step-budget");
+    let program = dir.join("LONGLOOP.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LONGLOOP.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I       PIC 9(7) VALUE 0.
+       01  WS-SUM     PIC 9(12) VALUE 0.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 200000
+               ADD WS-I TO WS-SUM
+           END-PERFORM
+           DISPLAY WS-SUM
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate LONGLOOP failed");
+    assert_success(&verify_java(&out_dir, 3, false), "verify LONGLOOP failed");
+    let disk_run = |extra: &[&str]| {
+        run({
+            let mut command = Command::new(java_tool("java"));
+            command
+                .arg("-XX:-UsePerfData")
+                .arg("-cp")
+                .arg(out_dir.join("classes"))
+                .arg("EquivalenceHarness")
+                .arg("--disk-run")
+                .arg("stage0")
+                .args(extra)
+                .current_dir(&dir);
+            command
+        })
+    };
+    // 200,000 iterations: beyond the old silent caps (25,000 steps, 100,000 loop passes)
+    let full = disk_run(&[]);
+    assert_success(&full, "full LONGLOOP run failed");
+    let full_stdout = String::from_utf8_lossy(&full.stdout);
+    assert!(full_stdout.starts_with("020000100000\n"), "{full_stdout}");
+    assert!(full_stdout.contains("RETURN_CODE=0"));
+
+    let capped = disk_run(&["--max-steps", "1000"]);
+    assert!(!capped.status.success(), "exhausted budget must not exit 0");
+    let capped_stdout = String::from_utf8_lossy(&capped.stdout);
+    assert!(
+        capped_stdout.contains("disk-run error=step-budget-exhausted max-steps=1000"),
+        "{capped_stdout}"
+    );
+}
+
+/// STRING: every DELIMITED phrase is concatenated (each source cut at its delimiter, SIZE takes
+/// it whole), the target is not space-filled, transfer stops at the end of the target, and
+/// WITH POINTER is read and updated. Before, only the sources ahead of the first DELIMITED were
+/// used and the target was padded. A quoted comma is a literal, not a separator. Expected
+/// output is GnuCOBOL 3.2.
+#[test]
+fn string_statement_matches_cobc() {
+    let dir = temp_dir("string-stmt");
+    let program = dir.join("STRTEST.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. STRTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  FIRST-NAME   PIC X(10) VALUE 'ADA'.
+       01  LAST-NAME    PIC X(12) VALUE 'LOVELACE'.
+       01  CITY         PIC X(15) VALUE 'LONDON, UK'.
+       01  CSV          PIC X(20) VALUE 'ALPHA;BETA;GAMMA'.
+       01  SEMI         PIC X VALUE ';'.
+       01  AMT          PIC 9(4) VALUE 42.
+       01  T            PIC X(24).
+       01  SHORT-T      PIC X(8).
+       01  PTR          PIC 99.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE ALL '*' TO T
+           STRING FIRST-NAME DELIMITED BY SPACE
+                  ' ' DELIMITED BY SIZE
+                  LAST-NAME DELIMITED BY SPACE
+                  ' OF ' DELIMITED BY SIZE
+                  CITY DELIMITED BY ','
+                  INTO T
+           DISPLAY '1[' T ']'
+           MOVE ALL '-' TO T
+           STRING CSV DELIMITED BY SEMI
+                  '|' AMT '|' DELIMITED BY SIZE
+                  CSV DELIMITED BY 'GAMMA'
+                  INTO T
+           DISPLAY '2[' T ']'
+           MOVE SPACES TO SHORT-T
+           STRING LAST-NAME FIRST-NAME DELIMITED BY SIZE INTO SHORT-T
+           DISPLAY '3[' SHORT-T ']'
+           MOVE ALL '.' TO T
+           MOVE 5 TO PTR
+           STRING 'AB' DELIMITED BY SIZE INTO T WITH POINTER PTR
+           DISPLAY '4[' T '] ' PTR
+           STRING FIRST-NAME DELIMITED BY SPACES INTO T
+               WITH POINTER PTR
+           DISPLAY '5[' T '] ' PTR
+           MOVE 30 TO PTR
+           STRING 'ZZ' DELIMITED BY SIZE INTO T WITH POINTER PTR
+           DISPLAY '6[' T '] ' PTR
+           MOVE ALL '#' TO T
+           STRING CITY DELIMITED BY 'XYZ' INTO T
+           DISPLAY '7[' T ']'
+           MOVE ALL '#' TO T
+           STRING '   LEAD' DELIMITED BY SPACE 'END' DELIMITED BY SIZE
+                  INTO T
+           DISPLAY '8[' T ']'
+           DISPLAY 'A' ',' 'B'
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    let output = translate(&program, &out_dir);
+    assert_success(&output, "translate STRTEST failed");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unhandled=0"));
+    assert_success(&verify_java(&out_dir, 10, false), "verify STRTEST failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "1[ADA LOVELACE OF LONDON**]\n\
+2[ALPHA|0042|ALPHA;BETA;--]\n\
+3[LOVELACE]\n\
+4[....AB..................] 07\n\
+5[....ABADA...............] 10\n\
+6[....ABADA...............] 30\n\
+7[LONDON, UK     #########]\n\
+8[END#####################]\n\
+A,B\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+    if let Some(cobc) = cobc_tool() {
+        let native = dir.join("strtest-native");
+        let compile = run({
+            let mut command = Command::new(&cobc);
+            command.arg("-x").arg(&program).arg("-o").arg(&native);
+            command
+        });
+        assert_success(&compile, "cobc compile STRTEST failed");
+        let native_run = run(Command::new(&native));
+        assert_success(&native_run, "native STRTEST failed");
+        assert_eq!(String::from_utf8_lossy(&native_run.stdout), expected);
+    }
+}
+
+/// LOCAL-STORAGE is initialised on every CALL while WORKING-STORAGE persists for the run unit.
+/// Expected values are GnuCOBOL 3.2 output (001001, 002001, 003001).
+#[test]
+fn local_storage_resets_every_call_working_storage_persists() {
+    let dir = temp_dir("local-storage");
+    let program = dir.join("LSPROG.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. LSPROG.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-CALLS          PIC 9(3) VALUE 0.
+       LOCAL-STORAGE SECTION.
+       01  LS-CALLS          PIC 9(3) VALUE 0.
+       LINKAGE SECTION.
+       01  LK-PARMS.
+           05  LK-WS         PIC 9(3).
+           05  LK-LS         PIC 9(3).
+       PROCEDURE DIVISION USING LK-PARMS.
+       MAIN-PARA.
+           ADD 1 TO WS-CALLS
+           ADD 1 TO LS-CALLS
+           MOVE WS-CALLS TO LK-WS
+           MOVE LS-CALLS TO LK-LS
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate LSPROG failed");
+    assert_success(&verify_java(&out_dir, 20, false), "verify LSPROG failed");
+    let driver = r#"public class LocalStorageDriver {
+  public static void main(String[] args) {
+    ProgramContext ctx = new ProgramContext();
+    StringBuilder out = new StringBuilder();
+    for (int call = 0; call < 3; call++) {
+      byte[] parms = ctx.arg(0, "LK-PARMS", 6);
+      new Stage0Program().execute(ctx);
+      out.append(new String(parms, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+    }
+    System.out.print(out);
+  }
+}
+"#;
+    let test_dir = dir.join("driver");
+    fs::create_dir_all(&test_dir).unwrap();
+    let output = compile_and_run_driver(&test_dir, &out_dir, "LocalStorageDriver", driver);
+    assert_eq!(output, "001001\n002001\n003001\n");
+}
+
+/// NUMVAL / NUMVAL-C follow GnuCOBOL 3.2: digits wherever they occur, the first '.' is the
+/// point, the first sign decides, CR/DB makes the value negative and ends the scan. Expected
+/// output is cobc's; a differential run over 20,000 random strings also matched it.
+#[test]
+fn numval_matches_cobc() {
+    let dir = temp_dir("numval");
+    let program = dir.join("NV.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NV.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  S PIC X(12).
+       01  R PIC S9(9)V9(4) SIGN LEADING SEPARATE.
+       PROCEDURE DIVISION.
+           MOVE '12.50 CR' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '123-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1 23' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '  -12.50  ' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '+ 7' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12.50 DB' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12.50-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1,234.56' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '$1,234.56' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-$12.34' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '$-12.34' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1A3' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '.5' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '5.' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '  12  ' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '0.004-' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '12cr' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1.2.3' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '99999999.99' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '-0' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           MOVE '1C' TO S
+           COMPUTE R = FUNCTION NUMVAL(S)
+           DISPLAY 'N  [' S '] ' R
+           COMPUTE R = FUNCTION NUMVAL-C(S)
+           DISPLAY 'NC [' S '] ' R
+           STOP RUN.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate NV failed");
+    assert_success(&verify_java(&out_dir, 5, false), "verify NV failed");
+    let stage_stdout = dir.join("stage-stdout.txt");
+    let stage_run = run({
+        let mut command = Command::new(java_tool("java"));
+        command
+            .arg("-XX:-UsePerfData")
+            .arg("-cp")
+            .arg(out_dir.join("classes"))
+            .arg("EquivalenceHarness")
+            .arg("--disk-run")
+            .arg("stage0")
+            .arg("--stdout")
+            .arg(&stage_stdout)
+            .current_dir(&dir);
+        command
+    });
+    assert_success(&stage_run, "Stage0 disk-run failed");
+    let expected = "N  [12.50 CR    ] -000000012.5000\n\
+NC [12.50 CR    ] -000000012.5000\n\
+N  [123-        ] -000000123.0000\n\
+NC [123-        ] -000000123.0000\n\
+N  [1 23        ] +000000123.0000\n\
+NC [1 23        ] +000000123.0000\n\
+N  [  -12.50    ] -000000012.5000\n\
+NC [  -12.50    ] -000000012.5000\n\
+N  [+ 7         ] +000000007.0000\n\
+NC [+ 7         ] +000000007.0000\n\
+N  [12.50 DB    ] -000000012.5000\n\
+NC [12.50 DB    ] -000000012.5000\n\
+N  [12.50-      ] -000000012.5000\n\
+NC [12.50-      ] -000000012.5000\n\
+N  [1,234.56    ] +000001234.5600\n\
+NC [1,234.56    ] +000001234.5600\n\
+N  [$1,234.56   ] +000001234.5600\n\
+NC [$1,234.56   ] +000001234.5600\n\
+N  [-$12.34     ] -000000012.3400\n\
+NC [-$12.34     ] -000000012.3400\n\
+N  [$-12.34     ] -000000012.3400\n\
+NC [$-12.34     ] -000000012.3400\n\
+N  [1A3         ] +000000013.0000\n\
+NC [1A3         ] +000000013.0000\n\
+N  [            ] +000000000.0000\n\
+NC [            ] +000000000.0000\n\
+N  [-           ] +000000000.0000\n\
+NC [-           ] +000000000.0000\n\
+N  [.5          ] +000000000.5000\n\
+NC [.5          ] +000000000.5000\n\
+N  [5.          ] +000000005.0000\n\
+NC [5.          ] +000000005.0000\n\
+N  [  12        ] +000000012.0000\n\
+NC [  12        ] +000000012.0000\n\
+N  [0.004-      ] -000000000.0040\n\
+NC [0.004-      ] -000000000.0040\n\
+N  [12cr        ] -000000012.0000\n\
+NC [12cr        ] -000000012.0000\n\
+N  [1.2.3       ] +000000001.2300\n\
+NC [1.2.3       ] +000000001.2300\n\
+N  [99999999.99 ] +099999999.9900\n\
+NC [99999999.99 ] +099999999.9900\n\
+N  [-0          ] +000000000.0000\n\
+NC [-0          ] +000000000.0000\n\
+N  [1C          ] +000000001.0000\n\
+NC [1C          ] +000000001.0000\n";
+    assert_eq!(fs::read_to_string(&stage_stdout).unwrap(), expected);
+}
+
+/// The smallest statement budget that is not reported as exhausted must yield the complete
+/// result (no off-by-one), one less must be reported, and the flag must not stick when a
+/// context is reused for a later call.
+#[test]
+fn step_budget_boundary_is_exact_and_flag_resets() {
+    let dir = temp_dir("step-boundary");
+    let program = dir.join("SUMLOOP.cbl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &program,
+        r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SUMLOOP.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-I       PIC 9(3).
+       LINKAGE SECTION.
+       01  LK-SUM     PIC 9(6).
+       PROCEDURE DIVISION USING LK-SUM.
+       MAIN-PARA.
+           MOVE 0 TO LK-SUM
+           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 100
+               ADD WS-I TO LK-SUM
+           END-PERFORM
+           GOBACK.
+"#,
+    )
+    .unwrap();
+    assert_success(&translate(&program, &out_dir), "translate SUMLOOP failed");
+    assert_success(&verify_java(&out_dir, 3, false), "verify SUMLOOP failed");
+    let driver = r#"public class BudgetDriver {
+  static String run(int budget, ProgramContext ctx) {
+    ctx.maxSteps = budget;
+    byte[] sum = ctx.arg(0, "LK-SUM", 6);
+    new Stage0Program().execute(ctx);
+    return new String(sum, java.nio.charset.StandardCharsets.ISO_8859_1) + (ctx.stepBudgetExhausted ? "!" : "");
+  }
+  public static void main(String[] args) {
+    int minimal = -1;
+    for (int budget = 1; budget < 100000; budget++) {
+      if (!run(budget, new ProgramContext()).endsWith("!")) { minimal = budget; break; }
+    }
+    StringBuilder out = new StringBuilder();
+    out.append(run(minimal, new ProgramContext())).append('\n');
+    out.append(run(minimal - 1, new ProgramContext())).append('\n');
+    ProgramContext reused = new ProgramContext();
+    out.append(run(minimal - 1, reused)).append('\n');
+    out.append(run(minimal, reused)).append('\n');
+    System.out.print(out);
+  }
+}
+"#;
+    let test_dir = dir.join("driver");
+    fs::create_dir_all(&test_dir).unwrap();
+    let output = compile_and_run_driver(&test_dir, &out_dir, "BudgetDriver", driver);
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(
+        lines[0], "005050",
+        "minimal budget must complete the run: {output}"
+    );
+    assert!(
+        lines[1].ends_with('!'),
+        "one step less must be reported: {output}"
+    );
+    assert!(lines[2].ends_with('!'), "{output}");
+    assert_eq!(
+        lines[3], "005050",
+        "flag must reset on a reused context: {output}"
+    );
 }
