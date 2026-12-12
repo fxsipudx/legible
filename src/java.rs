@@ -2482,6 +2482,15 @@ impl<'a> Gen<'a> {
                         }
                     }
                     cursor.pos = before + 1;
+                    // A word that is neither a data item nor a figurative constant reads as its
+                    // own spelling. Report it at translation time (manifest, `unhandled=`); the
+                    // generated code is unchanged, so traces stay comparable with candidates.
+                    let file = self.token_file(&token);
+                    self.unhandled.push(UnhandledStatement {
+                        file,
+                        line: token.line as usize,
+                        text: format!("data name {}", token.text),
+                    });
                     java_string(&token.text)
                 }
             },
@@ -2688,7 +2697,16 @@ impl<'a> Gen<'a> {
         if grouped {
             return part;
         }
-        if self.condition_reference(&part).is_some() {
+        // A condition name, possibly negated (`AND NOT WS-IS-CORPORATE`), is a complete
+        // condition, never the object of an abbreviated relation.
+        let unnegated = {
+            let mut start = 0;
+            while part.get(start).is_some_and(|token| token.text == "NOT") {
+                start += 1;
+            }
+            &part[start..]
+        };
+        if self.condition_reference(unnegated).is_some() {
             return part;
         }
         if part
