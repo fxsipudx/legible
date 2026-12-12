@@ -3,7 +3,12 @@
 # would today: black-box workspace (oracle.jar, layout.txt, COBOL source and copybooks), iterate
 # against the stock isolated cage (`verify-java --valid-only --standalone-candidate`) until it
 # passes. Same prompt template and sandbox as bench/run_benchmark.py's black-box condition.
-# Result: $OUT/agent/rep$REP/{CandidateProgram.java,prompt.md,transcript.atif.json,agent.*,run.tsv}
+# Result: $OUT/agent/rep$REP/{CandidateProgram.java,prompt.md,transcript.atif.json,agent.*,run.tsv,
+#   run.json, checkpoints/, workspace-template/}. checkpoints/ holds every distinct version of
+#   CandidateProgram.java the agent wrote (checkpoint-watch.pl, outside the sandbox); label and
+#   replay them with checkpoints.pl. Submission rule (fixed before any run): the submitted
+#   candidate is the workspace's CandidateProgram.java when the agent exits or is stopped,
+#   whatever its verification status; no checkpoint is ever selected by hidden results.
 # Env: DEVIN (CLI path), AGENT_MODEL (default swe-2-1-medium), AGENT_TIMEOUT (seconds, 1200).
 #      AGENT_LEGIBLE: the legible binary the agent gets (black-box translation and tools/legible).
 #      Use a build without the contract options (e.g. commit caec60a) for the stock condition: the
@@ -73,6 +78,12 @@ cat > "$WS/../devin-config.json" <<EOF
 EOF
 
 cp "$WS/prompt.md" "$R/"
+# pristine workspace (minus the tool binary) to re-run the agent's own check on each checkpoint
+mkdir -p "$R/workspace-template"
+(cd "$WS" && tar cf - --exclude ./tools --exclude ./CandidateProgram.java .) | (cd "$R/workspace-template" && tar xf -)
+cp "$WS/CandidateProgram.java" "$R/workspace-template/CandidateProgram.stub.java"
+perl "$HERE/hybrid/checkpoint-watch.pl" "$WS/CandidateProgram.java" "$R/checkpoints" &
+watcher=$!
 started=$(date +%s); rc=0
 # watchdog: the CLI ignores SIGALRM, so kill it from outside after AGENT_TIMEOUT seconds
 ( cd "$WS" && exec "$DEVIN" --sandbox --permission-mode autonomous --process-model in-process \
@@ -84,7 +95,20 @@ watchdog=$!
 wait "$agent" || rc=$?
 pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true; wait "$watchdog" 2>/dev/null || true
 elapsed=$(( $(date +%s) - started ))
+touch "$R/checkpoints/STOP"; wait "$watcher" 2>/dev/null || true; rm -f "$R/checkpoints/STOP"
 cp "$WS/CandidateProgram.java" "$R/" 2>/dev/null || true
 cp "$WS/../transcript.atif.json" "$R/" 2>/dev/null || true
 printf "%s\trep%s\t%s\t%s\t%s\t%s\n" "$MODULE" "$rep" "$MODEL" "$rc" "$elapsed" "$(shasum -a 256 "$TOOL" | cut -c1-12)" > "$R/run.tsv"
+sha() { if [ -f "$1" ]; then shasum -a 256 "$1" | cut -d' ' -f1; else echo -; fi; }
+perl -MJSON::PP -e 'my %h = @ARGV; print JSON::PP->new->canonical->pretty->encode(\%h)' -- \
+  module "$MODULE" rep "$rep" model "$MODEL" exit_code "$rc" started_epoch "$started" elapsed_s "$elapsed" \
+  timeout_s "${AGENT_TIMEOUT:-1200}" agent_cli "$DEVIN" agent_cli_version "$("$DEVIN" --version 2>/dev/null | head -1)" \
+  agent_command "devin --sandbox --permission-mode autonomous --process-model in-process --model $MODEL --config devin-config.json --print --prompt-file prompt.md --export transcript.atif.json --respect-workspace-trust false" \
+  tool_binary "$TOOL" tool_sha256 "$(sha "$TOOL")" prompt_sha256 "$(sha "$R/prompt.md")" \
+  cobol_source "${MODULE_SRC#"$ROOT/"}" cobol_sha256 "$(sha "$MODULE_SRC")" final_sha256 "$(sha "$R/CandidateProgram.java")" \
+  checkpoints "$(grep -c . "$R/checkpoints/index.tsv" 2>/dev/null || echo 0)" \
+  harness_commit "$(git -C "$ROOT" rev-parse HEAD)" harness_dirty "$(git -C "$ROOT" status --porcelain -- bench src | grep -c . || true)" \
+  java_version "$(/opt/homebrew/opt/openjdk/bin/java -version 2>&1 | grep -v "^Picked up" | head -1)" cobc_version "$(cobc --version | head -1)" \
+  dev_check "tools/legible verify-java --dir . --runs 500 --seed 1 --valid-only --standalone-candidate" \
+  > "$R/run.json"
 cat "$R/run.tsv"
