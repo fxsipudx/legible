@@ -676,6 +676,15 @@ The sequential cage was run again on every candidate with seeds 2–6. That's 10
 - **The guard was there, then removed:** both stock agents had it in their first passing version and deleted it during later verifier-driven repairs. Roughly half of each session's tokens were spent after that first pass. The repairs made the code worse.
 - **Every check missed it:** the graded check, the isolated, coupled and sequential cages (including seeds 2–6), and the live EOD all passed these candidates. None of their inputs contained a new corporate or institutional account sending more than $2,500 by ACH.
 - **This is the first confirmed agent bug in this study.** The compositional contracts did not reach it. Doing so needs a combination of related fields (segment, account age, amount near the limit) that neither the recorded day nor the generators produced.
+- **Update (2026-12-12): the oracle had the same bug, and the agents copied it.** `hybrid/replay.sh` on the same 18 payments against native GnuCOBOL (`fixtures/PAYLIMIT-new-account-ach.cases`) gives:
+  - Stage-0 as the agents saw it: **12 / 18**, wrong on exactly the six cases where the final candidates are wrong.
+  - The three final candidates: 12 / 18 each.
+  - Stage-0 after `21657a5`: 18 / 18.
+
+  The translator expanded `... AND WS-GROUP = 'A' AND NOT WS-IS-CORPORATE` as an abbreviated relation, giving `WS-GROUP NOT = "WS-IS-CORPORATE"`: a comparison with the name's spelling, so always true. This is **common-mode failure**: candidate and oracle agree, so every cage passes. It is also **oracle-induced regression**: the agents' first passing versions applied the exception, and a later check on another seed, against a wrong oracle, steered them to delete it.
+  - **Same bug elsewhere:** re-translating the corpus changes 46 of 546 programs, including `INTACCR` (`BAL > 0 AND NOT ACCT-CLOSED AND NOT ACCT-ESCHEATED AND NOT ACCT-CHARGED-OFF`), `LNACCR`, `POSTTRAN`, `PAYPROC` and `RATETIER`.
+  - **Revised account:** the Java defect is real, but it came from the reference, not from the agents' reading of the COBOL.
+  - **Recorded in the repo:** `fixtures/` now holds both cases (this one and the AMLRULES grey-list case). `hybrid/agent.sh` now archives every version of the candidate, so future sessions are not reconstructed from transcripts (PLAN.md step 1).
 - **Caveats:**
   - The 18 cases were built after inspecting the suspect code. It is a targeted counterexample, not a blind accuracy measure.
   - The intermediate versions were reconstructed from transcripts that are not committed (they contain local paths).
@@ -839,11 +848,13 @@ The right hybrid design is therefore not “LLM guesses missing structure.” It
 3. an agent or build-aware collector that resolves those unknowns from Makefiles, generated artifacts, configuration, or runtime evidence;
 4. feeding those resolutions back as explicit inputs so the trust boundary remains inspectable.
 
-## Next candidates
+## Historical backlog: structural extraction
+
+These are follow-ups from the extraction study. The [current migration plan](PLAN.md) prioritizes cost, independent behavioral checks and Java maintainability.
 
 Completed in v1: selective `--select` queries, compact query-specific file tables, the agent usage skill, deterministic `legible/1` output, and bounded EUC-JP/Shift-JIS decoding.
 
-Highest-value remaining work:
+Candidates from that study:
 
 - Design benchmark v3 from the completed large-program screen: remove nested-schema ambiguity, use tasks that separate structural correctness from formatting compliance, measure cache-sensitive cost more directly, and test whether a more opinionated Legible skill can reduce redundant raw-source verification without increasing hallucination.
 - Complete the target-level oracle audit for one nasty file: manually verify every extracted edge target and diagnostic in `ORCGM01.CBL`.

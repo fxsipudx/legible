@@ -1,21 +1,25 @@
 # Legible
 
-Legible is a deterministic Rust CLI for legacy COBOL analysis and **Stage-0 COBOL-to-Java translation with behavioral equivalence verification** (see [`VISION.md`](VISION.md)):
+Legible is a Rust CLI for COBOL analysis, executable reference generation and differential testing. Our goal is to **deliver maintainable Java faster and at lower cost than AI working alone**, without changing business behavior.
+
+The proposed workflow uses the compiler for supported logic and record handling, AI for design and difficult rewrites, and independent execution to check the result. Stage-0 is an internal simulator, not the Java we want a team to maintain. See the [vision](VISION.md) and [implementation plan](PLAN.md).
+
+## Available today
 
 1. **Deterministic structural extraction & sub-second corpus indexing:** copybook expansion (`COPY` and `EXEC SQL INCLUDE`), procedure inventory, conservative reachability, external calls, `EXEC CICS`/`EXEC SQL` boundaries, and transitive `impact:`/`closure:` queries.
-2. **Stage-0 COBOL-to-Java compiler & equivalence lock (`legible translate` / `legible verify-java`):** exact byte-offset layout engine (`COMP-3`, `COMP`, zoned overpunch, `OCCURS ... DEPENDING ON`, `REDEFINES`), standalone executable Stage-0 Java generation, and a seeded differential fuzzer that locks AI-refactored Java to 100% bit-for-bit behavioral equivalence.
+2. **Stage-0 generation and differential testing (`legible translate` / `legible verify-java`):** computes byte layouts (`COMP-3`, `COMP`, zoned overpunch, `OCCURS ... DEPENDING ON`, `REDEFINES`), generates executable Java and compares a candidate with Stage-0 on seeded cases. A pass shows agreement on those observations, not equivalence to the original runtime.
 
 ## What the benchmarks show
 
 1. **COBOL-to-Java translation without external `cobc` harness (AWS CardDemo CICS/VSAM, `swe-2-1-medium`):**
-   - **Correctness (`0/6` -> `6/6` exact equivalence):** Raw agent translations compiled with `javac` in `6/6` runs yet passed **0/6** full equivalence checks (**8.5%** mean pass rate across 2,000 held-out inputs) due to silent `FILLER` NUL-padding, `COMP-3`/`REDEFINES` layout, and group-`MOVE` bugs. With Legible's Stage-0 Java + `verify-java` lock, **6/6** standalone idiomatic Java translations passed **2,000/2,000 (100%)** held-out inputs bit-for-bit.
+   - **Agreement with Stage-0:** All six raw translations compiled, but none matched Stage-0 on all 2,000 held-out inputs (**8.5%** mean pass rate). Differences included `FILLER` padding, `COMP-3`/`REDEFINES` layout and group `MOVE`. With Stage-0 and `verify-java`, **6/6** standalone candidates matched on all tested inputs.
    - **Speed & tokens:** Agents finished **4.58x faster** (`204 s` vs `935 s`), used **3.39x fewer output tokens** (`10.3k` vs `35.1k`), **28.9% fewer non-cached input tokens**, and **21.5% fewer cumulative input tokens**.
 2. **External-compiler (`GnuCOBOL cobc 3.2.0`) frozen-holdout benchmark (`swe-2-1-high`, both conditions given 5 real `cobc` smoke I/O cases):**
    - Stage-0 Java matched native `cobc` **2,800/2,800 (100%)** across 14 core-banking rule modules before compiler freeze (`a8ed015`). On 3 untouched modules (`COMP-FARES`, `DATEUTIL`, `OFACSCRN`) judged on 200 held-out `cobc` inputs, `legible` finished **6/6 at 200/200 (100%)** (including `2/2` on `OFACSCRN`, where frozen Stage-0 scored `0/200` and the agent fixed the gap via `cobc` smoke tests), while `raw` + 5 `cobc` smoke cases finished **5/6 at 200/200** with **1 timeout at 1,800 s** (`938 s` vs `1,115 s` mean wall time incl. timeout; `-7.6%` non-cached input tokens, though `+37%` higher cached cumulative tokens on 31-513 line files).
 3. **Read-only structural Q&A (ORCA, 1,730 programs):**
    - Saves **35-55%** cumulative input tokens (**15-30%** non-cached) and **~35-50%** wall time on large programs, while read-only Q&A accuracy is already at ~100% ceiling without it and small files (<500 lines) do not benefit.
 
-`FINDINGS.md` has the complete results, caveats, and experiments that failed their preregistered rules.
+The [findings](FINDINGS.md) include two important limits: the simulator falsely flagged a correct `AMLRULES` decision, and a `PAYLIMIT` regression escaped the tested workloads. These experiments do not yet establish lower cost per independently accepted migration.
 
 ## Status
 
@@ -117,7 +121,7 @@ supports `summary`, `impact:COPYBOOK`, `closure:PROGRAM`, `callers:TARGET`,
 `dynamic-calls[:VAR]`, and `uncalled[:PREFIX]`; use `--format jsonl` for
 machine-readable query output.
 
-## Stage-0 Java translation and equivalence verification
+## Stage-0 Java translation and differential testing
 
 Legible can also mechanically translate a COBOL program into a small,
 self-contained Java project. The generated `Stage0Program.java` preserves exact
